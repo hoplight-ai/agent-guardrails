@@ -3,9 +3,8 @@
 Nineteen Claude Code hooks that turn the rules you would write for AI coding agents into checks
 that refuse the call, each with its own tests.
 
-Designed by a non-engineer who runs a fleet of Claude Code agents every day, and built by directing
-those agents. The designer does not write code. The design came from watching which written rules agents kept
-breaking, and replacing each one with a mechanism.
+I wrote these after watching agents read a rule, agree with it, and break it anyway. Each guard
+replaces one of those rules with a check that refuses the call.
 
 Sibling project: [Pandora's Router](https://github.com/hoplight-ai/pandoras-router), which proves
 parallel agents' declared file scopes disjoint before they start and verifies their claims after
@@ -22,8 +21,8 @@ they finish. This repository holds the guards that run during the work.
   A test that still passes with its guard switched off proves nothing, so CI runs this too.
 - No dependencies. Node built-ins only.
 
-**Where it came from.** These are generalised from the guard set of a private workspace where one
-person directs a dozen standing agent roles. In that workspace (counted on 2026-12-09): 59 guard
+**Where it came from.** These are generalised from the guard set of my private workspace, which runs
+a dozen standing agent roles. In that workspace (counted on 2026-12-09): 59 guard
 files, 72 hook registrations across 7 session events, 42 test files and 1,535 assertions, all
 passing.
 
@@ -32,10 +31,10 @@ saved notes, standing instructions. Agents read them, agreed with them, and kept
 
 - An earlier count of the saved notes found 187, of which 124 ordered future agents to do or not do
   something, and **none** named anything that made the order true.
-- A review of 286 exchanges in early December found about 145 where the person gave a clear
+- A review of 286 exchanges in early December found about 145 where I gave a clear
   direction and the agent did not carry it out: "done" reported before anything showed it, and 407
   replies opening "You're right" against about 5 real pushbacks.
-- Two checks had been built and left switched off for 73 days while the person raised the exact
+- Two checks had been built and left switched off for 73 days while I raised the exact
   failures they catch 35 times.
 
 So between December 1 and December 8, 2026 the workspace was torn down and rebuilt around one
