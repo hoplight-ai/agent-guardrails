@@ -44,6 +44,10 @@ const DENY = [
   'git restore --staged --worktree src/app.js',
   'git branch -dr origin/old',
   'git -C "my dir" push --force',
+  'git commit -m "$(rm -rf src)"',
+  'git commit -m "`git push --force`"',
+  'git --work-tree . reset --hard',
+  'git -c core.x="a b" push --force',
 ];
 for (const c of DENY) t.ok(`refuses: ${c}`, denied(run('irreversible', bash(c, none), cfg)));
 

@@ -16,9 +16,11 @@
 // stands, including after a `cd`, with $CLAUDE_PROJECT_DIR, $HOME, $PWD and a leading ~ expanded and
 // quotes and backslashes inside a name spliced out (`.clau"de"`), and compared without regard to
 // letter case. A protected path under any folder (`/elsewhere/.claude/settings.json`) counts too. A
-// wildcard given to cp, mv, rm and the like counts when it can name a protected file
-// (`.claude/settings.js*`). git's own options before the verb (`git -C . checkout`) are read through,
-// find with -delete or -exec counts as a write, and a commit or pull-request message is not read.
+// wildcard given to cp, mv, rm and the like counts when it names a protected file on disk
+// (`.claude/settings.js*`, `*.md` beside CLAUDE.md). git's own options before the verb
+// (`git -C . checkout`) are read through, and find with -delete or -exec counts as a write. A commit
+// or pull-request message is not read, unless it is double-quoted and holds $( , ${ or a backtick,
+// which the shell runs.
 //
 // BROADER THAN EXACT: a command that writes nothing passes, even when it names a protected file (cat,
 // grep, head). A command that writes anything while naming a protected path is refused, even when the
@@ -34,6 +36,7 @@
 //
 // FAILS CLOSED on a protected write whose transcript cannot be read.
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readInput, readText, typedPhrase, config, deny, log, runGuard, projectDir } from './lib/io.mjs';
@@ -84,17 +87,29 @@ function expand(cmd, project, cwd) {
 // The writers that take their targets as arguments, where a wildcard can name a protected file.
 const MOVES = /(^|[\s;&|(])(cp|mv|install|ln|rm|rmdir|chmod|chown|truncate|unlink|rsync|touch|tee)\s|\bsed\b[^|;&]*\s-[a-zA-Z]*i|--in-place/;
 
-/** True when a wildcard path (`.claude/settings.js*`, `*` beside CLAUDE.md) can name a protected file. */
-function wildcardReaches(rel, globs) {
-  const dir = path.posix.dirname(rel);
-  if (holdsAny(dir, globs, { caseless: true }) || matchesAny(`${dir}/x`, globs, { caseless: true })) return true;
-  const word = globRe(rel, 'i');
-  const base = globRe(path.posix.basename(rel), 'i');
-  return globs.some((gl) => {
-    const literal = gl.replace(/^\*\*\//, '');
-    if (/[*?]/.test(literal)) return false;
-    return word.test(literal) || (gl.startsWith('**/') && base.test(path.posix.basename(literal)));
-  });
+/**
+ * True when a wildcard path (`.claude/settings.js*`, `*.md` beside CLAUDE.md) names a protected file.
+ * A wildcard in the last part is matched against what is on disk in that folder, so `rm -rf dist/*`
+ * passes unless dist holds a protected file. A folder that does not exist, or a wildcard in a folder
+ * part, is matched against the protected paths as written.
+ */
+function wildcardReaches(abs, project, globs) {
+  const dir = path.dirname(abs);
+  const base = path.basename(abs);
+  if (!/[*?[]/.test(dir)) {
+    let entries = null;
+    try { entries = fs.readdirSync(dir); } catch { entries = null; }
+    if (entries) {
+      const re = globRe(base, 'i');
+      return entries.some((e) => {
+        if (!re.test(e)) return false;
+        const rel = relToProject(path.join(dir, e), project);
+        return matchesAny(rel, globs, { caseless: true }) || holdsAny(rel, globs, { caseless: true }) || isProtected(e, dir, project, globs);
+      });
+    }
+  }
+  const word = globRe(relToProject(abs, project), 'i');
+  return globs.some((gl) => !/[*?]/.test(gl) && word.test(gl));
 }
 
 /** Every folder a shell command may be standing in when it writes: where it started, and each `cd` or `pushd` target. */
@@ -133,7 +148,7 @@ export function target(input, project, globs) {
       for (const d of dirs) {
         const rel = relToProject(path.resolve(d, w), project);
         if (isProtected(w, d, project, globs) || holdsAny(rel, globs, { caseless: true })) return w;
-        if (moves && /[*?[]/.test(w) && wildcardReaches(rel, globs)) return w;
+        if (moves && /[*?[]/.test(w) && wildcardReaches(path.resolve(d, w), project, globs)) return w;
       }
     }
     // Standing inside a protected folder (`cd .claude/hooks`), any write may land on a protected file.

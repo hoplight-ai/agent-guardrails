@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { suite, run, transcript, user, asst, denied, passed, withConfig, TMP, ROOT } from './helpers.mjs';
 
@@ -44,10 +45,25 @@ t.ok('a name with quotes inside it: refused', denied(run('rulebook-lock', call('
 t.ok('a name with single quotes inside it: refused', denied(run('rulebook-lock', call('Bash', { command: "cp /tmp/s .clau'de'/settings.json" }), cfg)));
 t.ok('a name with a backslash inside it: refused', denied(run('rulebook-lock', call('Bash', { command: 'cp /tmp/s .clau\\de/settings.json' }), cfg)));
 t.ok('a wildcard that names settings: refused', denied(run('rulebook-lock', call('Bash', { command: 'cp /tmp/s .claude/settings.js*' }), cfg)));
-t.ok('a wildcard that names the instruction file: refused', denied(run('rulebook-lock', call('Bash', { command: 'rm *.md' }), cfg)));
 t.ok('find -delete on the folder: refused', denied(run('rulebook-lock', call('Bash', { command: 'find .claude -name settings.json -delete' }), cfg)));
 t.ok('a commit message naming the file: passes', passed(run('rulebook-lock', call('Bash', { command: 'git commit -m "move a -> b in CLAUDE.md"' }), cfg)));
-t.ok('a wildcard elsewhere: passes', passed(run('rulebook-lock', call('Bash', { command: 'rm build/*.o' }), cfg)));
+t.ok('a command run inside a double-quoted message: refused', denied(run('rulebook-lock', call('Bash', { command: 'git commit --allow-empty -m "$(cp /tmp/s .claude/settings.json)"' }), cfg)));
+t.ok('a command run inside a pull-request body: refused', denied(run('rulebook-lock', call('Bash', { command: 'gh pr create --title t --body "$(rm CLAUDE.md)"' }), cfg)));
+t.ok('checkout -m is not a message: refused', denied(run('rulebook-lock', call('Bash', { command: 'git checkout -m ".claude/settings.json"' }), cfg)));
+t.ok('a long git option with a separate value: refused', denied(run('rulebook-lock', call('Bash', { command: 'git --work-tree . checkout .claude/settings.json' }), cfg)));
+t.ok('a quoted -c value with a space: refused', denied(run('rulebook-lock', call('Bash', { command: 'git -c core.x="a b" checkout .claude/settings.json' }), cfg)));
+
+// Wildcards are matched against what is on disk.
+fs.mkdirSync(p('.claude'), { recursive: true });
+fs.writeFileSync(p('.claude/settings.json'), '{}');
+fs.writeFileSync(p('CLAUDE.md'), '# rules');
+for (const d of ['dist', 'build', 'bin', 'assets', 'docs']) { fs.mkdirSync(p(d), { recursive: true }); fs.writeFileSync(p(`${d}/a.md`), 'x'); }
+fs.writeFileSync(p('docs/CLAUDE.md'), '# nested rules');
+t.ok('a wildcard that reaches the instruction file on disk: refused', denied(run('rulebook-lock', call('Bash', { command: 'rm *.md' }), cfg)));
+t.ok('a wildcard over a folder holding a nested instruction file: refused', denied(run('rulebook-lock', call('Bash', { command: 'cp docs/*.md site/' }), cfg)));
+for (const c of ['rm build/*.o', 'rm -rf dist/* && npm run build', 'rm -rf build/*', 'chmod +x bin/*', 'cp assets/* public/']) {
+  t.ok(`ordinary wildcard work passes: ${c}`, passed(run('rulebook-lock', call('Bash', { command: c }), cfg)));
+}
 t.ok('cd into the folder, writing an unprotected file: passes', passed(run('rulebook-lock', call('Bash', { command: 'cd .claude && echo x > agents/a.md' }), cfg)));
 
 t.ok('typed phrase unlocks', passed(run('rulebook-lock', call('Write', { file_path: p('.claude/settings.json') }, typed), cfg)));

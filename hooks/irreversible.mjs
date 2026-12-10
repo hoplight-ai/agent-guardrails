@@ -18,8 +18,9 @@
 // read, agreed with, and skipped under pressure. A refusal on the call is not skipped.
 //
 // QUOTED TEXT: the message of a commit or a pull request can describe a dangerous command without
-// running it. Text passed to git or gh as a message, title or body is removed before the scan, and
-// only there: `bash -c "git push --force"` is still caught.
+// running it. Text passed to git commit, tag, notes, merge or revert, or to gh, as a message, title
+// or body is removed before the scan, and only there: `bash -c "git push --force"` is still caught.
+// A double-quoted message holding $( , ${ or a backtick is kept, because the shell runs what is inside.
 //
 // FAILS OPEN on input it cannot parse, and says so in the log.
 
@@ -72,7 +73,8 @@ export { stripMessages };
 
 function recursiveDelete(cmd) {
   for (const seg of cmd.split(/&&|\|\||[;|\n]/)) {
-    const words = seg.trim().split(/\s+/);
+    // Split on quotes, brackets and backticks too, so `"$(rm -rf src)"` still shows rm as a word.
+    const words = seg.trim().split(/[\s"'`()]+/).filter(Boolean);
     const at = words.findIndex((w) => w === 'rm' || w.endsWith('/rm'));
     if (at < 0) continue;
     const args = words.slice(at + 1);
