@@ -17,8 +17,8 @@ they finish. This repository holds the guards that run during the work.
 
 - 19 hooks across five points in a session: 12 before a tool call, 1 after, 4 when a turn ends, 1
   at session start, 1 when the person sends a message.
-- 19 test files, 332 assertions, all passing on Node 22 and 24 on Linux and macOS.
-- A red proof: when every guard's answer is removed, all 19 suites fail (177 assertions go red).
+- 19 test files, 397 assertions, all passing on Node 22 and 24 on Linux and macOS.
+- A red proof: when every guard's answer is removed, all 19 suites fail (221 assertions go red).
   A test that still passes with its guard switched off proves nothing, so CI runs this too.
 - No dependencies. Node built-ins only.
 
@@ -75,12 +75,12 @@ the `.claude` folder exists), so misfires can be counted and tuned.
 
 | Guard | What it stops |
 |---|---|
-| `irreversible` | Force pushes, hard resets, history rewrites, branch and repository deletes, recursive deletes outside build output, and destructive SQL, until the person types the unlock phrase on a line of its own. |
+| `irreversible` | Force pushes, hard resets, history rewrites, discarding uncommitted changes, branch and repository deletes, recursive deletes outside build output, and destructive SQL, until the person types the unlock phrase on a line of its own. |
 | `rulebook-lock` | An agent editing the settings, the guards themselves or the instruction files, without the person's typed phrase. A guard an agent can edit is a guard it can switch off. |
 | `outside-folder` | Reaching into the person's own folders (Downloads, Desktop, Documents and so on) outside the project. A file the person attached stays reachable; its folder does not. |
 | `spend` | Running code that calls a service billed per call. It follows the command into npm scripts, shell scripts and imports to find the paid call, and waits for the person to type `$`. |
 | `outward-send` | Email, replies, posts, invites and shares going out on the agent's own judgement. Holds each one in the harness's approval prompt, showing recipient, subject and opening. |
-| `readonly-agent` | A helper started as read-only changing anything: no file writes, only reading shell commands, no writing connector tools, no starting another agent. |
+| `readonly-agent` | A helper started as read-only changing anything: no file writes, only reading shell commands, only connector tools whose name says they read, no starting another agent. |
 | `agent-model` | Helpers started on a costly model without the person's phrase, and helpers that name no model and would inherit an expensive one. |
 | `builder-scope` | A helper that may write starting without a declared file scope, and a helper writing outside the scope it declared. |
 | `quote-is-real` | A quotation attributed to the person, written into a file or a helper's prompt, that matches nothing they actually typed. Paraphrase in quotation marks is manufactured authority. |
@@ -124,7 +124,8 @@ person sends their next message.
   the person has. That is why the two about wording hold a note for next time instead of sending
   the turn back.
 - **The phrases are a confirmation protocol, not secrets.** Their job is to make a person, not an
-  agent, say yes. Anyone who can type in the session can type them.
+  agent, say yes. Anyone who can type in the session can type them. Once typed, a phrase holds
+  for the rest of that session, not for one command.
 - **No model calls.** Every verdict is a fixed rule over text, so it is cheap and repeatable, and it
   will miss things a careful reader would catch. Each guard's header lists what it cannot see.
 - **It does not coordinate parallel agents.** Proving two helpers' scopes disjoint before they

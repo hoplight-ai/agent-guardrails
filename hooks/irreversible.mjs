@@ -3,14 +3,16 @@
 // apply_migration.
 //
 // WHAT IT STOPS: a command a later commit cannot undo. A forced push, a hard reset, a history
-// rewrite, deleting a branch, a recursive delete outside build output, deleting a repository,
+// rewrite, deleting a branch, discarding uncommitted changes (checkout -- , checkout ., restore,
+// switch --discard-changes), a recursive delete outside build output, deleting a repository,
 // release or hosted project, and SQL that drops, truncates, alters, or deletes or updates rows with
 // no WHERE clause.
 //
 // THE UNLOCK: a person types the unlock phrase (config `unlockPhrase`, or GUARDRAILS_UNLOCK_PHRASE)
 // as a whole message or as a line on its own. The phrase inside a sentence, a pasted log, a file the
 // agent read or the agent's own text unlocks nothing. With no phrase configured, nothing unlocks and
-// every gated command is refused with the reason.
+// every gated command is refused with the reason. Once typed, the phrase holds for the rest of the
+// session: it is a person's yes to irreversible work in this session, not to one command.
 //
 // WHY A PHRASE AND NOT A RULE: a sentence in an instruction file asking an agent to stop and ask is
 // read, agreed with, and skipped under pressure. A refusal on the call is not skipped.
@@ -25,15 +27,25 @@ import { readInput, readText, typedPhrase, config, deny, log, runGuard } from '.
 
 const BUILD_OUTPUT = /^(?:\.\/)?(?:[\w.-]+\/)*(node_modules|dist|build|out|coverage|\.next|\.turbo|\.cache|\.parcel-cache|target|tmp|__pycache__)\/?$/;
 
+// git's own options before the subcommand: -C <dir>, -c <key=value>, and long options.
+const GIT = String.raw`\bgit(?:\s+(?:-[Cc]\s+\S+|--[\w-]+(?:=\S+)?))*\s+`;
+const g = (rest) => new RegExp(GIT + rest);
+// A short flag alone or inside a cluster: -f, -fu, -uf.
+const short = (letter) => String.raw`\s-(?!-)[a-zA-Z]*${letter}[a-zA-Z]*(?=\s|$)`;
+
 const SHELL_RULES = [
-  ['a forced push', /\bgit\s+(?:-C\s+\S+\s+)?push\b[^\n;&|]*(?:\s--force(?:-with-lease)?\b|\s-f\b|\s\+\S)/],
-  ['a remote branch delete', /\bgit\s+(?:-C\s+\S+\s+)?push\b[^\n;&|]*(?:\s--delete\b|\s-d\b|\s:\S)/],
-  ['a hard reset', /\bgit\s+(?:-C\s+\S+\s+)?reset\b[^\n;&|]*\s--hard\b/],
-  ['a branch delete', /\bgit\s+(?:-C\s+\S+\s+)?branch\b[^\n;&|]*\s(?:-D|-d|--delete)\b/],
-  ['removing untracked files', /\bgit\s+(?:-C\s+\S+\s+)?clean\b[^\n;&|]*\s-\w*f/],
-  ['a history rewrite', /\bgit\s+(?:-C\s+\S+\s+)?(?:filter-branch|filter-repo)\b|\bgit\s+reflog\s+expire\b|\bgit\s+update-ref\s+-d\b/],
-  ['dropping stashed work', /\bgit\s+stash\s+(?:drop|clear)\b/],
-  ['a forced worktree removal', /\bgit\s+worktree\s+remove\b[^\n;&|]*\s(?:--force|-f)\b/],
+  ['a forced push', g(String.raw`push\b[^\n;&|]*(?:\s--force(?:-with-lease|-if-includes)?\b|${short('f')}|\s\+\S)`)],
+  ['a remote branch delete', g(String.raw`push\b[^\n;&|]*(?:\s--delete\b|${short('d')}|\s:\S)`)],
+  ['a hard reset', g(String.raw`reset\b[^\n;&|]*\s--hard\b`)],
+  ['a branch delete', g(String.raw`branch\b[^\n;&|]*(?:${short('[dD]')}|\s--delete\b)`)],
+  ['removing untracked files', g(String.raw`clean\b[^\n;&|]*${short('f')}`)],
+  ['discarding uncommitted changes', g(String.raw`(?:checkout|switch)\b[^\n;&|]*(?:\s--\s|\s\.(?=\s|$)|${short('f')}|\s--force\b|\s--discard-changes\b)`)],
+  // restore throws away working-tree edits unless it only unstages (--staged without --worktree).
+  ['discarding uncommitted changes', g(String.raw`restore\b(?:(?![^\n;&|]*\s(?:--staged|-S)\b)|(?=[^\n;&|]*\s(?:--worktree|-W)\b))`)],
+  ['a history rewrite', g(String.raw`(?:filter-branch|filter-repo)\b`)],
+  ['a history rewrite', g(String.raw`(?:reflog\s+expire|update-ref\s+-d)\b`)],
+  ['dropping stashed work', g(String.raw`stash\s+(?:drop|clear)\b`)],
+  ['a forced worktree removal', g(String.raw`worktree\s+remove\b[^\n;&|]*(?:\s--force\b|${short('f')})`)],
   ['deleting a repository or release', /\bgh\s+(?:repo|release)\s+delete\b/],
   ['resetting or deleting a hosted database', /\bsupabase\s+(?:db\s+reset|projects\s+delete|branches\s+delete)\b/],
   ['removing a deployment or project', /\bvercel\s+(?:rm|remove|project\s+rm)\b/],
@@ -112,7 +124,7 @@ export function verdict(input, transcriptText, cfg) {
 
 runGuard(import.meta.url, () => {
   const input = readInput();
-  if (!input) return;
+  if (!input) { log('irreversible', 'pass-unreadable', 'the call could not be parsed, so it was let through unjudged', null); return; }
   const cfg = config(input, { unlockPhrase: '' });
   const transcript = input.transcript_path ? readText(input.transcript_path) : null;
   const reason = verdict(input, transcript, cfg);

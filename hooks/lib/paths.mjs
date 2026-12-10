@@ -3,7 +3,7 @@
 import path from 'node:path';
 
 /** A glob as a regular expression: `**` crosses folders, `*` and `?` do not. */
-export function globRe(glob) {
+export function globRe(glob, flags = '') {
   let re = '';
   const g = String(glob).replace(/\\/g, '/');
   for (let i = 0; i < g.length; i++) {
@@ -15,7 +15,7 @@ export function globRe(glob) {
     else if (c === '?') re += '[^/]';
     else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   }
-  return new RegExp(`^${re}$`);
+  return new RegExp(`^${re}$`, flags);
 }
 
 /** The path relative to the project when it is inside it, else the normalised absolute path. */
@@ -28,8 +28,19 @@ export function relToProject(p, project) {
   return abs.startsWith(root + '/') ? abs.slice(root.length + 1) : abs;
 }
 
-export function matchesAny(rel, globs) {
-  return globs.some((g) => globRe(g).test(rel));
+export function matchesAny(rel, globs, { caseless = false } = {}) {
+  return globs.some((g) => globRe(g, caseless ? 'i' : '').test(rel));
+}
+
+/** True when `rel` is a folder that holds a path one of the globs names (`.claude` holds `.claude/hooks/**`). */
+export function holdsAny(rel, globs, { caseless = false } = {}) {
+  const r = caseless ? String(rel).toLowerCase() : String(rel);
+  if (!r || r === '.' || r.startsWith('/')) return false;
+  return globs.some((g) => {
+    const fixed = String(g).split(/[*?]/)[0];
+    const lead = caseless ? fixed.toLowerCase() : fixed;
+    return lead.length > 0 && lead.startsWith(`${r}/`);
+  });
 }
 
 /** The path-like words in a shell command: quoted strings kept whole, escaped spaces kept. */
@@ -38,5 +49,8 @@ export function pathWords(command) {
   let t = String(command).replace(/\\ /g, '\u0000');
   t = t.replace(/"([^"]*)"|'([^']*)'/g, (_, a, b) => { words.push(a !== undefined ? a : b); return ' '; });
   words.push(...t.split(/[\s;|&<>()`=,]+/));
-  return words.map((w) => w.replace(/\u0000/g, ' ').trim()).filter(Boolean);
+  // Paths inside code handed to an interpreter (node -e "fs.writeFileSync('x')") sit inside quotes
+  // inside quotes, so the whole command is also split on every quote and bracket.
+  words.push(...String(command).split(/[\s;|&<>()`=,'"[\]{}]+/));
+  return [...new Set(words.map((w) => w.replace(/\u0000/g, ' ').trim()).filter(Boolean))];
 }

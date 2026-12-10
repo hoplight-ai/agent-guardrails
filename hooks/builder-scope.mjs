@@ -19,7 +19,7 @@
 // WHAT IT DOES NOT SEE: a write made through the shell. A helper's shell writes are checked after
 // the fact by comparing its branch's changed files with its scope.
 
-import { readInput, readText, records, typedText, config, deny, log, runGuard, isHelper, projectDir } from './lib/io.mjs';
+import { readInput, readText, records, typedText, config, deny, log, runGuard, isHelper, helperTranscriptPath, projectDir } from './lib/io.mjs';
 import { relToProject, matchesAny } from './lib/paths.mjs';
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -61,7 +61,11 @@ runGuard(import.meta.url, () => {
   const tool = String(input.tool_name ?? '');
   let reason = null;
   if (tool === 'Agent' || tool === 'Task') reason = startVerdict(input.tool_input, cfg);
-  else if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool)) reason = writeVerdict(input, input.transcript_path ? readText(input.transcript_path) : null, cfg);
+  else if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool)) {
+    // The helper's own transcript opens with its task prompt; the parent's would show the person's first message.
+    const own = isHelper(input) ? helperTranscriptPath(input) : null;
+    reason = writeVerdict(input, own ? readText(own) : null, cfg);
+  }
   if (!reason) return;
   log('builder-scope', 'deny', reason, input);
   deny(reason);

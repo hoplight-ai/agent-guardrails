@@ -24,6 +24,17 @@ t.ok('reading settings passes', passed(run('rulebook-lock', call('Bash', { comma
 t.ok('grep over hooks passes', passed(run('rulebook-lock', call('Bash', { command: 'grep -n deny .claude/hooks/x.mjs' }), cfg)));
 t.ok('writing elsewhere passes', passed(run('rulebook-lock', call('Bash', { command: 'echo hi > notes.txt' }), cfg)));
 
+t.ok('cd into the folder, then a bare name: refused', denied(run('rulebook-lock', call('Bash', { command: 'cd .claude && echo {} > settings.json' }), cfg)));
+t.ok('a relative path from a subfolder: refused', denied(run('rulebook-lock', { ...call('Bash', { command: 'echo {} > ../.claude/settings.json' }), cwd: p('src') }, { ...cfg, CLAUDE_PROJECT_DIR: TMP })));
+t.ok('code handed to node that writes settings: refused', denied(run('rulebook-lock', call('Bash', { command: `node -e "require('fs').writeFileSync('.claude/settings.json','{}')"` }), cfg)));
+t.ok('code handed to python that writes a hook: refused', denied(run('rulebook-lock', call('Bash', { command: `python3 -c "open('.claude/hooks/x.mjs','w').write('')"` }), cfg)));
+t.ok('deleting the hooks folder: refused', denied(run('rulebook-lock', call('Bash', { command: 'rm -rf .claude/hooks' }), cfg)));
+t.ok('deleting the folder that holds the settings: refused', denied(run('rulebook-lock', call('Bash', { command: 'mv .claude /tmp/old' }), cfg)));
+t.ok('standing in the hooks folder, any write: refused', denied(run('rulebook-lock', call('Bash', { command: 'cd .claude/hooks && echo x > a.mjs' }), cfg)));
+t.ok('another letter case of settings: refused', denied(run('rulebook-lock', call('Write', { file_path: p('.claude/Settings.json') }), cfg)));
+t.ok('dd onto settings: refused', denied(run('rulebook-lock', call('Bash', { command: 'dd if=/tmp/x of=.claude/settings.json' }), cfg)));
+t.ok('cd into the folder, writing an unprotected file: passes', passed(run('rulebook-lock', call('Bash', { command: 'cd .claude && echo x > agents/a.md' }), cfg)));
+
 t.ok('typed phrase unlocks', passed(run('rulebook-lock', call('Write', { file_path: p('.claude/settings.json') }, typed), cfg)));
 t.ok('no phrase configured: refused even after typing', denied(run('rulebook-lock', call('Write', { file_path: p('.claude/settings.json') }, typed))));
 const custom = withConfig({ rulebookPhrase: PHRASE, protectedPaths: ['policy/**'] });

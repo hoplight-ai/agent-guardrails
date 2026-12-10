@@ -131,6 +131,23 @@ export function isHelper(input) {
   return /[\\/]subagents[\\/]/.test(String(input?.transcript_path ?? ''));
 }
 
+/**
+ * The path of a helper's own transcript, which opens with its task prompt. The harness may hand a
+ * helper's call the parent session's transcript_path, so the helper's own file is found from
+ * agent_transcript_path, from a transcript_path already inside `subagents/`, or beside the parent at
+ * `<session>/subagents/agent-<agent_id>.jsonl`. Null when the call is a helper's and none is found.
+ */
+export function helperTranscriptPath(input) {
+  if (input?.agent_transcript_path) return String(input.agent_transcript_path);
+  const tp = String(input?.transcript_path ?? '');
+  if (/[\\/]subagents[\\/]/.test(tp)) return tp;
+  if (input?.agent_id && tp.endsWith('.jsonl')) {
+    const derived = path.join(tp.slice(0, -'.jsonl'.length), 'subagents', `agent-${input.agent_id}.jsonl`);
+    if (fs.existsSync(derived)) return derived;
+  }
+  return null;
+}
+
 export function projectDir(input) {
   return process.env.CLAUDE_PROJECT_DIR || input?.cwd || process.cwd();
 }
