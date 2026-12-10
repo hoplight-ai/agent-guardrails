@@ -16,8 +16,13 @@
 // CONFIG: `touchesLabel` (default `Touches:`), `readOnlyMarker` (default `READ-ONLY:`),
 // `scopeExempt` (agent types that never need a scope, for example a test runner).
 //
-// WHAT IT DOES NOT SEE: a write made through the shell. A helper's shell writes are checked after
-// the fact by comparing its branch's changed files with its scope.
+// WHAT IT DOES NOT SEE: a write made through the shell. Comparing a helper's changed files with its
+// scope after it finishes is the sibling project's job.
+//
+// FAILS OPEN on half 2 when the helper's own transcript (which opens with its prompt) cannot be found
+// beside the parent's: the write passes, because half 1 already refused any writing helper started
+// without a scope. The read-only guard fails closed in the same case, because there a missed marker
+// would let a declared reader write.
 
 import { readInput, readText, records, typedText, config, deny, log, runGuard, isHelper, helperTranscriptPath, projectDir } from './lib/io.mjs';
 import { relToProject, matchesAny } from './lib/paths.mjs';

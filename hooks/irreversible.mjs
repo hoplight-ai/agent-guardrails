@@ -28,7 +28,7 @@ import { readInput, readText, typedPhrase, config, deny, log, runGuard } from '.
 const BUILD_OUTPUT = /^(?:\.\/)?(?:[\w.-]+\/)*(node_modules|dist|build|out|coverage|\.next|\.turbo|\.cache|\.parcel-cache|target|tmp|__pycache__)\/?$/;
 
 // git's own options before the subcommand: -C <dir>, -c <key=value>, and long options.
-const GIT = String.raw`\bgit(?:\s+(?:-[Cc]\s+\S+|--[\w-]+(?:=\S+)?))*\s+`;
+const GIT = String.raw`\bgit(?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--[\w-]+(?:=\S+)?))*\s+`;
 const g = (rest) => new RegExp(GIT + rest);
 // A short flag alone or inside a cluster: -f, -fu, -uf.
 const short = (letter) => String.raw`\s-(?!-)[a-zA-Z]*${letter}[a-zA-Z]*(?=\s|$)`;

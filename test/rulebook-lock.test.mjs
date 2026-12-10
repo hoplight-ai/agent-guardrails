@@ -33,6 +33,11 @@ t.ok('deleting the folder that holds the settings: refused', denied(run('ruleboo
 t.ok('standing in the hooks folder, any write: refused', denied(run('rulebook-lock', call('Bash', { command: 'cd .claude/hooks && echo x > a.mjs' }), cfg)));
 t.ok('another letter case of settings: refused', denied(run('rulebook-lock', call('Write', { file_path: p('.claude/Settings.json') }), cfg)));
 t.ok('dd onto settings: refused', denied(run('rulebook-lock', call('Bash', { command: 'dd if=/tmp/x of=.claude/settings.json' }), cfg)));
+t.ok('the project variable in the path: refused', denied(run('rulebook-lock', call('Bash', { command: 'cp /tmp/s "$CLAUDE_PROJECT_DIR/.claude/settings.json"' }), cfg)));
+t.ok('the project variable in braces: refused', denied(run('rulebook-lock', call('Bash', { command: 'cp /tmp/s ${CLAUDE_PROJECT_DIR}/.claude/settings.json' }), cfg)));
+t.ok('a home-folder path: refused', denied(run('rulebook-lock', call('Bash', { command: 'cp /tmp/s ~/proj/.claude/settings.json' }), cfg)));
+t.ok('code fed to python on standard input: refused', denied(run('rulebook-lock', call('Bash', { command: `python3 - <<EOF\nopen(".claude/settings.json","w").write("{}")\nEOF` }), cfg)));
+t.ok('a name spliced with empty quotes: refused', denied(run('rulebook-lock', call('Bash', { command: 'echo {} > .clau""de/settings.json' }), cfg)));
 t.ok('cd into the folder, writing an unprotected file: passes', passed(run('rulebook-lock', call('Bash', { command: 'cd .claude && echo x > agents/a.md' }), cfg)));
 
 t.ok('typed phrase unlocks', passed(run('rulebook-lock', call('Write', { file_path: p('.claude/settings.json') }, typed), cfg)));

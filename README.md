@@ -17,8 +17,8 @@ they finish. This repository holds the guards that run during the work.
 
 - 19 hooks across five points in a session: 12 before a tool call, 1 after, 4 when a turn ends, 1
   at session start, 1 when the person sends a message.
-- 19 test files, 397 assertions, all passing on Node 22 and 24 on Linux and macOS.
-- A red proof: when every guard's answer is removed, all 19 suites fail (221 assertions go red).
+- 19 test files, 403 assertions, all passing on Node 22 and 24 on Linux and macOS.
+- A red proof: when every guard's answer is removed, all 19 suites fail (227 assertions go red).
   A test that still passes with its guard switched off proves nothing, so CI runs this too.
 - No dependencies. Node built-ins only.
 
