@@ -14,15 +14,19 @@
 // touch, sed -i, perl -i or -e, code handed to node, python or ruby on the command line or in a
 // here-document, and the git verbs that rewrite files. Paths are resolved from where the command
 // stands, including after a `cd`, with $CLAUDE_PROJECT_DIR, $HOME, $PWD and a leading ~ expanded and
-// empty quotes spliced out (`.clau""de`), and compared without regard to letter case. A protected path
-// under any folder (`/elsewhere/.claude/settings.json`) counts too.
+// quotes and backslashes inside a name spliced out (`.clau"de"`), and compared without regard to
+// letter case. A protected path under any folder (`/elsewhere/.claude/settings.json`) counts too. A
+// wildcard given to cp, mv, rm and the like counts when it can name a protected file
+// (`.claude/settings.js*`). git's own options before the verb (`git -C . checkout`) are read through,
+// find with -delete or -exec counts as a write, and a commit or pull-request message is not read.
 //
 // BROADER THAN EXACT: a command that writes nothing passes, even when it names a protected file (cat,
 // grep, head). A command that writes anything while naming a protected path is refused, even when the
 // write lands elsewhere (`echo "see CLAUDE.md" > notes.txt`). The phrase unlocks it.
 //
 // NOT SEEN: it reads the command as typed. A script file that writes a protected path, run by name,
-// a path built from pieces at run time, or a variable other than those above is not seen.
+// a path built from pieces at run time, a variable other than those above, or a wildcard handed to a
+// redirect or an interpreter is not seen.
 //
 // PROTECTED BY DEFAULT (config `protectedPaths`, globs relative to the project):
 //   .claude/settings.json, .claude/settings.local.json, .claude/hooks/**, .claude/guardrails.json,
@@ -33,7 +37,8 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readInput, readText, typedPhrase, config, deny, log, runGuard, projectDir } from './lib/io.mjs';
-import { relToProject, matchesAny, holdsAny, pathWords } from './lib/paths.mjs';
+import { relToProject, matchesAny, holdsAny, pathWords, globRe } from './lib/paths.mjs';
+import { gitRe, stripMessages } from './lib/shell.mjs';
 
 const HOOKS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_PROTECTED = ['.claude/settings.json', '.claude/settings.local.json', '.claude/hooks/**', '.claude/guardrails.json', '**/CLAUDE.md', 'CLAUDE.md'];
@@ -48,7 +53,8 @@ const WRITES = new RegExp([
   /\b(node|deno|bun)\b[^|;&]*\s(-e|-p|--eval|--print)\b/.source,
   /\b(python3?|ruby)\b[^|;&]*\s-[ce]\b/.source,
   /\b(python3?|ruby|node|perl|deno|bun|bash|sh|zsh)\b[^|;&\n]*(<<|\s-(?=\s|$))/.source,
-  /\bgit\s+(checkout|restore|apply|am|stash|reset)\b/.source,
+  gitRe(String.raw`(checkout|restore|apply|am|stash|reset|mv|rm)\b`).source,
+  /\bfind\b[^|;&]*\s-(delete|exec|execdir|ok|okdir|fprint|fls)\b/.source,
 ].join('|'));
 
 // Paths are compared without regard to letter case: on a default macOS or Windows disk,
@@ -75,6 +81,22 @@ function expand(cmd, project, cwd) {
     .replace(/(""|'')+(?=[\w./-])/g, '');
 }
 
+// The writers that take their targets as arguments, where a wildcard can name a protected file.
+const MOVES = /(^|[\s;&|(])(cp|mv|install|ln|rm|rmdir|chmod|chown|truncate|unlink|rsync|touch|tee)\s|\bsed\b[^|;&]*\s-[a-zA-Z]*i|--in-place/;
+
+/** True when a wildcard path (`.claude/settings.js*`, `*` beside CLAUDE.md) can name a protected file. */
+function wildcardReaches(rel, globs) {
+  const dir = path.posix.dirname(rel);
+  if (holdsAny(dir, globs, { caseless: true }) || matchesAny(`${dir}/x`, globs, { caseless: true })) return true;
+  const word = globRe(rel, 'i');
+  const base = globRe(path.posix.basename(rel), 'i');
+  return globs.some((gl) => {
+    const literal = gl.replace(/^\*\*\//, '');
+    if (/[*?]/.test(literal)) return false;
+    return word.test(literal) || (gl.startsWith('**/') && base.test(path.posix.basename(literal)));
+  });
+}
+
 /** Every folder a shell command may be standing in when it writes: where it started, and each `cd` or `pushd` target. */
 function standingIn(cmd, start) {
   const dirs = [start];
@@ -95,17 +117,23 @@ export function target(input, project, globs) {
   if (/^(Write|Edit|MultiEdit)$/.test(tool)) return isProtected(ti.file_path, cwd, project, globs) ? String(ti.file_path) : null;
   if (tool === 'NotebookEdit') return isProtected(ti.notebook_path, cwd, project, globs) ? String(ti.notebook_path) : null;
   if (tool === 'Bash') {
-    const cmd = expand(String(ti.command ?? ''), project, cwd);
+    // A commit or pull-request message describes; it does not write.
+    const cmd = expand(stripMessages(String(ti.command ?? '')), project, cwd);
     if (!WRITES.test(cmd)) return null;
     const dirs = standingIn(cmd, cwd);
     // The folder a `cd` names is where the command stands, not what it writes.
     const acted = cmd.replace(/(^|&&|\|\||[;|\n])\s*(?:cd|pushd)\s+("[^"]*"|'[^']*'|\S+)/g, '$1');
     const anywhere = globs.map((gl) => (gl.startsWith('**/') ? gl : `**/${gl}`));
-    for (const w of pathWords(acted)) {
+    // To the shell, .clau"de, .clau'de' and .clau\de all name .claude: read the words with every quote
+    // and backslash removed too.
+    const words = new Set([...pathWords(acted), ...pathWords(acted.replace(/["'\\]/g, ''))]);
+    const moves = MOVES.test(cmd);
+    for (const w of words) {
       if (w.includes('/') && matchesAny(w.replace(/\\/g, '/'), anywhere, { caseless: true })) return w;
       for (const d of dirs) {
         const rel = relToProject(path.resolve(d, w), project);
         if (isProtected(w, d, project, globs) || holdsAny(rel, globs, { caseless: true })) return w;
+        if (moves && /[*?[]/.test(w) && wildcardReaches(rel, globs)) return w;
       }
     }
     // Standing inside a protected folder (`cd .claude/hooks`), any write may land on a protected file.

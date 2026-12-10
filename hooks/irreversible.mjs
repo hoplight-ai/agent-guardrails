@@ -24,14 +24,11 @@
 // FAILS OPEN on input it cannot parse, and says so in the log.
 
 import { readInput, readText, typedPhrase, config, deny, log, runGuard } from './lib/io.mjs';
+import { gitRe, short, stripMessages } from './lib/shell.mjs';
 
 const BUILD_OUTPUT = /^(?:\.\/)?(?:[\w.-]+\/)*(node_modules|dist|build|out|coverage|\.next|\.turbo|\.cache|\.parcel-cache|target|tmp|__pycache__)\/?$/;
 
-// git's own options before the subcommand: -C <dir>, -c <key=value>, and long options.
-const GIT = String.raw`\bgit(?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--[\w-]+(?:=\S+)?))*\s+`;
-const g = (rest) => new RegExp(GIT + rest);
-// A short flag alone or inside a cluster: -f, -fu, -uf.
-const short = (letter) => String.raw`\s-(?!-)[a-zA-Z]*${letter}[a-zA-Z]*(?=\s|$)`;
+const g = (rest) => gitRe(rest);
 
 const SHELL_RULES = [
   ['a forced push', g(String.raw`push\b[^\n;&|]*(?:\s--force(?:-with-lease|-if-includes)?\b|${short('f')}|\s\+\S)`)],
@@ -71,11 +68,7 @@ export function sqlVerdict(sql) {
   return null;
 }
 
-/** Remove the text git and gh carry as a message, title or body: words about a command, not one. */
-export function stripMessages(cmd) {
-  return String(cmd).replace(/\b(git|gh)\b([^\n;&|]*)/g, (m) =>
-    m.replace(/(\s(?:-m|--message|-t|--title|-b|--body|--notes)(?:=|\s+))("(?:[^"\\]|\\.)*"|'[^']*')/g, '$1""'));
-}
+export { stripMessages };
 
 function recursiveDelete(cmd) {
   for (const seg of cmd.split(/&&|\|\||[;|\n]/)) {

@@ -38,6 +38,16 @@ t.ok('the project variable in braces: refused', denied(run('rulebook-lock', call
 t.ok('a home-folder path: refused', denied(run('rulebook-lock', call('Bash', { command: 'cp /tmp/s ~/proj/.claude/settings.json' }), cfg)));
 t.ok('code fed to python on standard input: refused', denied(run('rulebook-lock', call('Bash', { command: `python3 - <<EOF\nopen(".claude/settings.json","w").write("{}")\nEOF` }), cfg)));
 t.ok('a name spliced with empty quotes: refused', denied(run('rulebook-lock', call('Bash', { command: 'echo {} > .clau""de/settings.json' }), cfg)));
+t.ok('git options before the verb: refused', denied(run('rulebook-lock', call('Bash', { command: 'git -C . checkout -- .claude/settings.json' }), cfg)));
+t.ok('git -c before restore: refused', denied(run('rulebook-lock', call('Bash', { command: 'git -c core.x=y restore .claude/settings.json' }), cfg)));
+t.ok('a name with quotes inside it: refused', denied(run('rulebook-lock', call('Bash', { command: 'cp /tmp/s .clau"de"/settings.json' }), cfg)));
+t.ok('a name with single quotes inside it: refused', denied(run('rulebook-lock', call('Bash', { command: "cp /tmp/s .clau'de'/settings.json" }), cfg)));
+t.ok('a name with a backslash inside it: refused', denied(run('rulebook-lock', call('Bash', { command: 'cp /tmp/s .clau\\de/settings.json' }), cfg)));
+t.ok('a wildcard that names settings: refused', denied(run('rulebook-lock', call('Bash', { command: 'cp /tmp/s .claude/settings.js*' }), cfg)));
+t.ok('a wildcard that names the instruction file: refused', denied(run('rulebook-lock', call('Bash', { command: 'rm *.md' }), cfg)));
+t.ok('find -delete on the folder: refused', denied(run('rulebook-lock', call('Bash', { command: 'find .claude -name settings.json -delete' }), cfg)));
+t.ok('a commit message naming the file: passes', passed(run('rulebook-lock', call('Bash', { command: 'git commit -m "move a -> b in CLAUDE.md"' }), cfg)));
+t.ok('a wildcard elsewhere: passes', passed(run('rulebook-lock', call('Bash', { command: 'rm build/*.o' }), cfg)));
 t.ok('cd into the folder, writing an unprotected file: passes', passed(run('rulebook-lock', call('Bash', { command: 'cd .claude && echo x > agents/a.md' }), cfg)));
 
 t.ok('typed phrase unlocks', passed(run('rulebook-lock', call('Write', { file_path: p('.claude/settings.json') }, typed), cfg)));
