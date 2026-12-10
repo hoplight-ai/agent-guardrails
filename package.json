@@ -1,0 +1,15 @@
+{
+  "name": "agent-guardrails",
+  "version": "0.1.0",
+  "description": "Guards for Claude Code agents, written as hooks that refuse the call instead of rules that ask nicely.",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node test/run.mjs",
+    "test:red": "node test/red-proof.mjs"
+  }
+}

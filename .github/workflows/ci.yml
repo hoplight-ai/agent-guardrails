@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: ci
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      # Pinned to commit SHAs rather than moving tags: whoever can move a tag chooses what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: ${{ matrix.node }}
+
+      # No install step: the guards and their tests use Node built-ins only.
+      - name: test
+        id: test
+        run: npm test
+
+      # Every suite must go red when its guard is muted, or the suite proves nothing.
+      - name: red proof
+        if: ${{ !cancelled() }}
+        run: npm run test:red

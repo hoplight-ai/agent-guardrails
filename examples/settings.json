@@ -1,0 +1,33 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/check-switched-on.mjs\"" }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/hand-back.mjs\"" }] }
+    ],
+    "PreToolUse": [
+      { "matcher": "Bash|mcp__.*__(execute_sql|apply_migration)", "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/irreversible.mjs\"" }] },
+      { "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash", "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/rulebook-lock.mjs\"" }] },
+      { "matcher": "Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob", "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/outside-folder.mjs\"" }] },
+      { "matcher": "Bash|mcp__.*__(buy_.*|create_project|create_branch|restore_project)", "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/spend.mjs\"" }] },
+      { "matcher": "mcp__.*", "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/outward-send.mjs\"" }] },
+      { "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|Agent|Task|mcp__.*", "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/readonly-agent.mjs\"" }] },
+      { "matcher": "Agent|Task", "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/agent-model.mjs\"" }] },
+      { "matcher": "Agent|Task|Write|Edit|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/builder-scope.mjs\"" }] },
+      { "matcher": "Write|Edit|MultiEdit|Agent|Task", "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/quote-is-real.mjs\"" }] },
+      { "matcher": "Write|Edit", "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/rule-needs-check.mjs\"" }] },
+      { "matcher": "Agent|Task", "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/review-rounds.mjs\"" }] },
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/wake-background.mjs\"" }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/shape-output.mjs\"" }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/reply-proof.mjs\"" }] },
+      { "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/repair-ask.mjs\"" }] },
+      { "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/said-once.mjs\"" }] },
+      { "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/agent-guardrails/hooks/plain-language.mjs\"" }] }
+    ]
+  }
+}

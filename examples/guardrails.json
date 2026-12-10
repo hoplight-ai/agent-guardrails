@@ -1,0 +1,20 @@
+{
+  "unlockPhrase": "YES, IRREVERSIBLE",
+  "rulebookPhrase": "RULEBOOK EDIT",
+  "spendPhrase": "$",
+  "modelPhrase": "TOP MODEL OK",
+  "costlyModels": ["opus"],
+  "reviewRounds": 3,
+  "readOnlyMarker": "READ-ONLY:",
+  "touchesLabel": "Touches:",
+  "quoteLabels": ["User", "Asked", "The user said"],
+  "outsideAllow": [],
+  "freeHosts": [],
+  "paidPatterns": [],
+  "backgroundAllow": [],
+  "plainOffPhrase": "TECHNICAL MODE",
+  "plainWords": {},
+  "retired": [
+    { "file": "example-old-guard.mjs", "retired": "2026-01-01", "why": "Replaced by a stricter guard; kept here so the start-of-session check does not name it." }
+  ]
+}

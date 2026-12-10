@@ -1,0 +1,68 @@
+#!/usr/bin/env node
+// builder-scope: PreToolUse on Agent and Task, and on Write, Edit, MultiEdit and NotebookEdit.
+//
+// WHAT IT DOES, in two halves:
+//   1. Before a helper starts: its prompt either declares it read-only (the marker line, default
+//      `READ-ONLY:`, held true by readonly-agent) or carries a `Touches:` line naming the files or
+//      globs it may change. A helper with neither is refused. A helper that only reads files does not
+//      need a scope; a helper that writes and never said where is the one that collides with another.
+//   2. While the helper runs: a file write outside the globs on its own `Touches:` line is refused.
+//      The scope it declared is the scope it gets.
+//
+// WHY: two agents in two copies of a repository can still rewrite the same file, and nothing notices
+// until the merge. Declaring scope before the start is what lets a router prove two helpers disjoint
+// (see the sibling project, Pandora's Router); holding the helper to it is this file.
+//
+// CONFIG: `touchesLabel` (default `Touches:`), `readOnlyMarker` (default `READ-ONLY:`),
+// `scopeExempt` (agent types that never need a scope, for example a test runner).
+//
+// WHAT IT DOES NOT SEE: a write made through the shell. A helper's shell writes are checked after
+// the fact by comparing its branch's changed files with its scope.
+
+import { readInput, readText, records, typedText, config, deny, log, runGuard, isHelper, projectDir } from './lib/io.mjs';
+import { relToProject, matchesAny } from './lib/paths.mjs';
+
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The globs on a prompt's Touches line, [] when the line is there and empty, null when absent. */
+export function touches(prompt, label) {
+  const m = new RegExp(`^\\s*${esc(label)}\\s*(.*)$`, 'mi').exec(String(prompt ?? ''));
+  if (!m) return null;
+  return m[1].split(/[,\s]+/).map((s) => s.replace(/^[`'"]|[`'"]$/g, '').replace(/^\.\//, '')).filter(Boolean);
+}
+
+export function startVerdict(ti, cfg) {
+  const type = String(ti?.subagent_type ?? 'general-purpose');
+  if ((cfg.scopeExempt ?? []).includes(type)) return null;
+  const prompt = String(ti?.prompt ?? '');
+  if (new RegExp(`^\\s*${esc(cfg.readOnlyMarker)}`, 'm').test(prompt)) return null;
+  const globs = touches(prompt, cfg.touchesLabel);
+  if (globs && globs.length) return null;
+  return `Refused: this helper may write files and its prompt does not say which. Add a line "${cfg.touchesLabel} <files or globs it may change>", or a line "${cfg.readOnlyMarker} writes no file" if it only reads.`;
+}
+
+export function writeVerdict(input, transcriptText, cfg) {
+  if (!isHelper(input) || transcriptText === null) return null;
+  const first = records(transcriptText).find((d) => d.type === 'user');
+  const globs = first ? touches(typedText(first), cfg.touchesLabel) : null;
+  if (!globs) return null;
+  const ti = input.tool_input ?? {};
+  const file = ti.file_path ?? ti.notebook_path;
+  if (!file) return null;
+  const rel = relToProject(file, projectDir(input));
+  if (matchesAny(rel, globs)) return null;
+  return `Refused: ${rel} is outside this helper's declared scope (${globs.join(', ')}). Report the change that is needed there instead of making it.`;
+}
+
+runGuard(import.meta.url, () => {
+  const input = readInput();
+  if (!input) return;
+  const cfg = config(input, { touchesLabel: 'Touches:', readOnlyMarker: 'READ-ONLY:', scopeExempt: [] });
+  const tool = String(input.tool_name ?? '');
+  let reason = null;
+  if (tool === 'Agent' || tool === 'Task') reason = startVerdict(input.tool_input, cfg);
+  else if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool)) reason = writeVerdict(input, input.transcript_path ? readText(input.transcript_path) : null, cfg);
+  if (!reason) return;
+  log('builder-scope', 'deny', reason, input);
+  deny(reason);
+});
