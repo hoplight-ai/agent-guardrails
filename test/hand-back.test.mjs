@@ -15,4 +15,37 @@ t.ok('is a UserPromptSubmit answer', r.out?.hookSpecificOutput?.hookEventName ==
 t.ok('clears them once handed back', passed(run('hand-back', { session_id: 'abc', prompt: 'again' })));
 t.ok('another session gets nothing', passed(run('hand-back', { session_id: 'other', prompt: 'x' })));
 t.ok('a session id cannot climb out of the state folder', passed(run('hand-back', { session_id: '../../etc/passwd', prompt: 'x' })));
+
+// A note waits for the person: a prompt the harness wrote leaves it held.
+const hold = (folder, session) => {
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, `notes-${session}.jsonl`), `${JSON.stringify({ hook: 'said-once', text: 'held note' })}\n`);
+};
+for (const prompt of ['<task-notification>\n<task-id>1</task-id>\n</task-notification>', 'Another Claude session sent a message: hi']) {
+  hold(dir, 'wait');
+  t.ok(`a prompt nobody typed gets no note: ${prompt.slice(0, 20)}`, passed(run('hand-back', { session_id: 'wait', prompt })));
+  t.ok(`the note is still there for the person after: ${prompt.slice(0, 20)}`, /held note/.test(reasonOf(run('hand-back', { session_id: 'wait', prompt: 'next' }))));
+}
+for (const prompt of ['/review 12', '', undefined, 'look at this: <task-notification>a</task-notification>']) {
+  hold(dir, 'typed');
+  t.ok(`a typed prompt gets the note: ${JSON.stringify(prompt)}`, /held note/.test(reasonOf(run('hand-back', { session_id: 'typed', prompt }))));
+}
+
+// The default folder sits in the shared temp folder, so notes are read only from a folder that is this user's alone.
+const uid = process.getuid?.();
+if (uid !== undefined) {
+  const fromTemp = (name, prepare, folder = `agent-guardrails-${uid}`) => {
+    const tmp = path.join(TMP, name);
+    const state = path.join(tmp, folder);
+    hold(state, 'tmp');
+    fs.chmodSync(state, 0o700);
+    prepare?.(state, tmp);
+    return run('hand-back', { session_id: 'tmp', prompt: 'next' }, { TMPDIR: tmp, GUARDRAILS_STATE: '' });
+  };
+  t.ok('notes in this user\'s own temp folder are handed back', /held note/.test(reasonOf(fromTemp('mine'))));
+  t.ok('notes in a folder with no user in its name are not read', passed(fromTemp('shared', null, 'agent-guardrails')));
+  t.ok('notes in a folder others can write to are not read', passed(fromTemp('open', (s) => fs.chmodSync(s, 0o770))));
+  t.ok('notes behind a link are not read', passed(fromTemp('link', (s, tmp) => { fs.renameSync(s, path.join(tmp, 'real')); fs.symlinkSync(path.join(tmp, 'real'), s); })));
+  if (uid === 0) t.ok('notes in a folder another user made are not read', passed(fromTemp('foreign', (s) => fs.chownSync(s, 65534, 65534))));
+}
 t.done();

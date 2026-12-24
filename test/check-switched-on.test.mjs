@@ -32,6 +32,53 @@ t.ok('retired with no date still counts as off', /old\.mjs/.test(out(env([{ file
 fs.unlinkSync(path.join(hooks, 'forgotten.mjs'));
 t.ok('nothing to report says nothing', out(env()) === '');
 
+// Each row is a fresh project: the files in its hooks folder, its settings, and what must be named.
+const CMD = 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/spend.mjs"';
+const wire = (command, more = {}) => ({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command, ...more }] }] } });
+const one = { 'spend.mjs': '' };
+let n = 0;
+function named(files, settings, cfg = {}) {
+  n += 1;
+  const proj = path.join(TMP, `row${n}`);
+  const dir = path.join(proj, '.claude', 'hooks');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), text);
+  const texts = Array.isArray(settings) ? settings : [settings];
+  ['settings.json', 'settings.local.json'].forEach((f, i) => {
+    if (texts[i] !== undefined) fs.writeFileSync(path.join(proj, '.claude', f), typeof texts[i] === 'string' ? texts[i] : JSON.stringify(texts[i]));
+  });
+  const r = run('check-switched-on', { session_id: 'x' }, { CLAUDE_PROJECT_DIR: proj, GUARDRAILS_HOME: path.join(TMP, 'nobody'), ...withConfig({ checkDirs: [dir], ...cfg }) });
+  return /SWITCHED ON: (.*?)\. Each/.exec(r.stdout)?.[1] ?? '';
+}
+const BAD_JSON = JSON.stringify(wire(CMD)).replace(/\}$/, ',}');
+for (const [name, files, settings, want, cfg] of [
+  ['a permission rule that names a guard does not switch it on', one, { permissions: { allow: ['Bash(node .claude/hooks/spend.mjs:*)'], deny: ['Edit(./.claude/hooks/spend.mjs)'] } }, 'spend.mjs'],
+  ['a guard parked under another key is off', one, { _disabledHooks: wire(CMD).hooks }, 'spend.mjs'],
+  ['a settings file that does not parse wires nothing', one, BAD_JSON, 'spend.mjs'],
+  ['one bad settings file does not hide the other', one, [BAD_JSON, wire(CMD)], ''],
+  ['a settings file with a byte order mark is read', one, `\uFEFF${JSON.stringify(wire(CMD))}`, ''],
+  ['a wired backup copy does not count', one, wire('node .claude/hooks/spend.mjs.bak'), 'spend.mjs'],
+  ['a longer name does not count: my-spend.mjs', one, wire('node .claude/hooks/my-spend.mjs'), 'spend.mjs'],
+  ['a longer name does not count: log.jsonl', { 'log.js': '' }, wire('tee /tmp/x/log.jsonl'), 'log.js'],
+  ['a name after cd counts', one, wire('cd .claude/hooks && node spend.mjs --flag'), ''],
+  ['a name in args counts', one, wire('node', { args: ['.claude/hooks/spend.mjs'] }), ''],
+  ['a status line script is on', { 'line.sh': '' }, { statusLine: { type: 'command', command: '.claude/hooks/line.sh' } }, ''],
+  ['a file suggestion script is on', { 'files.sh': '' }, { fileSuggestion: { type: 'command', command: '.claude/hooks/files.sh' } }, ''],
+  ['a .cjs guard is a guard', { 'spend.cjs': '' }, {}, 'spend.cjs'],
+  ['a .ts source is not read as a guard', { 'spend.ts': '' }, {}, ''],
+  ['required files are on', { 'spend.mjs': "const a = require('./a.cjs');\nconst b = require('./b');\n", 'a.cjs': '', 'b.js': '' }, wire(CMD), ''],
+  ['a file imported for its effect is on', { 'spend.mjs': "import './a.mjs';\n", 'a.mjs': '' }, wire(CMD), ''],
+  ['a comment that names another guard does not switch it on', { 'spend.mjs': "// import './a.mjs'; or require('./a.mjs')\n", 'a.mjs': '' }, wire(CMD), 'a.mjs'],
+  ['tests in any language are not guards', { 'a.test.js': '', 'a.test.cjs': '', 'a.test.py': '', 'a.replay.sh': '', 'test-runner.mjs': '' }, {}, 'test-runner.mjs'],
+  ['a relative folder is read from the project', one, {}, 'spend.mjs', { checkDirs: ['.claude/hooks'] }],
+  ['one folder as plain text is read', one, {}, 'spend.mjs', { checkDirs: '.claude/hooks' }],
+  ['a retired entry that is not a list does not silence the check', one, {}, 'spend.mjs', { retired: { file: 'old.mjs' } }],
+  ['an empty retired entry is skipped', { ...one, 'old.mjs': '' }, {}, 'spend.mjs', { retired: [null, { file: 'old.mjs', retired: '2026-01-02', why: 'replaced' }] }],
+]) {
+  const got = named(files, settings, cfg);
+  t.ok(name, got === want, `named "${got}", wanted "${want}"`);
+}
+
 // This package's own folder: every shipped guard is wired in the example settings.
 const example = fs.readFileSync(new URL('../examples/settings.json', import.meta.url), 'utf8');
 const shipped = fs.readdirSync(new URL('../hooks/', import.meta.url)).filter((f) => f.endsWith('.mjs'));

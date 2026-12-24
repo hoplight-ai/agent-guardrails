@@ -16,8 +16,8 @@ they finish. This repository holds the guards that run during the work.
 
 - 19 hooks across five points in a session: 12 before a tool call, 1 after, 4 when a turn ends, 1
   at session start, 1 when the person sends a message.
-- 19 test files, 427 assertions, all passing on Node 22 and 24 on Linux and macOS.
-- A red proof: when every guard's answer is removed, all 19 suites fail (245 assertions go red).
+- 19 test files, 1,935 assertions, all passing on Node 22 and 24 on Linux and macOS.
+- A red proof: when every guard's answer is removed, all 19 suites fail (1,074 assertions go red).
   A test that still passes with its guard switched off proves nothing, so CI runs this too.
 - No dependencies. Node built-ins only.
 
@@ -47,26 +47,38 @@ repository has a counterpart that came out of that rebuild or the months of fail
 
 ## Install
 
+You need Node 22 or newer on the path your agent runs with.
+
 1. Put this repository inside your project, for example as a git submodule:
 
    ```
    git submodule add https://github.com/hoplight-ai/agent-guardrails agent-guardrails
    ```
 
+   Anyone who clones your project afterwards, or opens it in a new git worktree, gets that folder
+   **empty** until they run `git submodule update --init` (or clone with `--recurse-submodules`).
+   With the folder empty no guard runs: the harness reports a failed hook and lets the call through.
+
 2. Copy the `hooks` block from [`examples/settings.json`](examples/settings.json) into your
-   project's `.claude/settings.json`. It wires all 19 guards. Each entry is one line; delete the
+   project's `.claude/settings.json` (`mkdir -p .claude` first if there is no such folder). If that
+   file already has a `hooks` block, add these entries inside it: a second `hooks` block replaces the
+   first, and a file that is not valid JSON switches every hook off. It wires all 19 guards. Each entry is one line; delete the
    ones you do not want, and list those under `retired` in the config so the start-of-session check
    knows they are off on purpose.
 
 3. Copy [`examples/guardrails.json`](examples/guardrails.json) to `.claude/guardrails.json` and
-   choose your phrases. The irreversible-action guard and the rulebook lock have **no default
-   phrase**: until you set one, nothing can unlock them, and they refuse with the reason.
+   choose your phrases. The irreversible-action guard, the rulebook lock and the helper-model guard
+   have **no default phrase**: until you set one (`unlockPhrase`, `rulebookPhrase`, `modelPhrase`),
+   nothing can unlock them, and they refuse with the reason. Make this copy yourself: once step 2 is
+   in place the rulebook lock stops an agent from writing that file.
 
 4. Run `npm test` inside `agent-guardrails` to see it green on your machine.
 
 Each guard reads the JSON the harness passes on stdin and answers in the harness's own format.
-Every refusal, ask and note is logged one line at a time to `.claude/guardrails-log.jsonl` (when
-the `.claude` folder exists), so misfires can be counted and tuned.
+Every refusal, ask and held note is logged one line at a time to `.claude/guardrails-log.jsonl` (when
+the `.claude` folder exists), so misfires can be counted and tuned. The log holds
+recipients and the opening words of messages, so add `.claude/guardrails-log.jsonl` to your
+`.gitignore`.
 
 ## The guards
 
@@ -91,7 +103,7 @@ the `.claude` folder exists), so misfires can be counted and tuned.
 
 | Guard | What it does |
 |---|---|
-| `shape-output` | Long command output keeps its head, tail and error lines in the conversation; the whole output is saved to a file. A long log read once is otherwise paid for on every later step. |
+| `shape-output` | Long command output keeps its head, tail and up to 40 error lines in the conversation; the whole output is saved to a file. The harness does not show this hook a command that exits with an error, so that output is not shortened. A long log read once is otherwise paid for on every later step. |
 
 **When a turn ends:**
 
@@ -119,6 +131,10 @@ person sends their next message.
   dangerous command hidden inside a script file, SQL sent through a file, or a URL assembled from
   pieces at run time can pass. Use real permissions, scoped credentials and spending limits on the
   keys as the floor; these guards sit above that floor.
+- **Only the tools in the settings block are watched.** A shell command sent through another tool, for
+  example one that runs a command in the background and reports its lines, is not read.
+- **A prompt sent by a program looks typed.** A message another process types into a session, or a
+  phrase alone on a line of plain text the person pastes, cannot be told from the person's own words.
 - **It cannot read the model's intent or un-send a message.** End-of-turn checks see a reply after
   the person has. That is why the two about wording hold a note for next time instead of sending
   the turn back.

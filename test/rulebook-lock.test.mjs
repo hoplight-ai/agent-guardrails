@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { suite, run, transcript, user, asst, denied, passed, withConfig, TMP, ROOT } from './helpers.mjs';
+import { suite, run, transcript, user, asst, denied, passed, withConfig, TMP, ROOT, runFile } from './helpers.mjs';
 
 const t = suite('rulebook-lock');
 const PHRASE = 'RULEBOOK EDIT';
@@ -71,4 +71,74 @@ t.ok('no phrase configured: refused even after typing', denied(run('rulebook-loc
 const custom = withConfig({ rulebookPhrase: PHRASE, protectedPaths: ['policy/**'] });
 t.ok('custom protected list is honoured', denied(run('rulebook-lock', call('Write', { file_path: p('policy/a.md') }), custom)));
 t.ok('custom list replaces the default', passed(run('rulebook-lock', call('Write', { file_path: p('CLAUDE.md') }), custom)));
+// A sample project laid out as the README says: this package in a folder of the project, and the
+// guard run from there. ROOT itself may sit anywhere, so its parent folders are not named here.
+const proj = p('sample');
+const HOOK = path.join(proj, 'agent-guardrails', 'hooks');
+for (const d of ['.claude/hooks', 'docs', 'src', 'dist', 'app', 'policy']) fs.mkdirSync(path.join(proj, d), { recursive: true });
+fs.cpSync(path.join(ROOT, 'hooks'), HOOK, { recursive: true });
+fs.writeFileSync(path.join(proj, '.claude/settings.json'), '{}');
+fs.writeFileSync(path.join(proj, 'CLAUDE.md'), '# rules');
+fs.symlinkSync('CLAUDE.md', path.join(proj, 'AGENTS.md'));
+fs.symlinkSync('../.claude', path.join(proj, 'docs/cfg'));
+fs.symlinkSync(proj, p('link'));
+function ask(tool_name, tool_input, { at = proj, cwd = at, config = {} } = {}) {
+  const r = runFile([path.join(HOOK, 'rulebook-lock.mjs')], { tool_name, tool_input, transcript_path: none, cwd }, {
+    env: { ...process.env, HOME: '/Users/sample', CLAUDE_PROJECT_DIR: at, GUARDRAILS_LOG: p('log.jsonl'), GUARDRAILS_CONFIG: withConfig(config).GUARDRAILS_CONFIG },
+  });
+  return { status: r.status, out: r.stdout.trim() ? JSON.parse(r.stdout) : null };
+}
+const sh = (command, opts) => ask('Bash', { command }, opts);
+const refused = {
+  'the folder the guards sit in': ['rm -rf agent-guardrails', 'mv agent-guardrails/ /tmp/old', 'git rm -r agent-guardrails', 'git checkout HEAD~3 -- agent-guardrails', 'git stash push -- agent-guardrails', 'rm -rf agent-*', 'cp -r /tmp/new/. agent-guardrails', 'rm -rf "$CLAUDE_PROJECT_DIR/agent-guardrails"'],
+  'a writer handed to a shell': ['bash -c "rm .claude/settings.json"', "sh -c 'cp /tmp/s .claude/settings.json'", "eval 'rm CLAUDE.md'", '`rm CLAUDE.md`'],
+  'a writer named by its folder or after a backslash': ['/bin/rm -f .claude/settings.json', '\\rm -f CLAUDE.md', '\\cp -f /tmp/s .claude/settings.json'],
+  'a writer fed by xargs at the end of the line': ['echo .claude/settings.json | xargs rm', 'ls .claude/hooks/*.mjs | xargs rm'],
+  'every kind of redirect': ['echo {} &> .claude/settings.json', 'echo {} &>> .claude/settings.json', 'echo {} >& .claude/settings.json', 'echo {} 1>.claude/settings.json', 'ls 2> CLAUDE.md', 'echo v2>CLAUDE.md'],
+  'a shell write through a link': ['echo hi > AGENTS.md', 'cp /tmp/s docs/cfg/settings.json', 'echo x | tee docs/cfg/settings.json'],
+  'where the command stands': ['(cd agent-guardrails && echo x > hooks/irreversible.mjs)', 'bash -c "cd agent-guardrails && echo x > hooks/irreversible.mjs"', 'cd -- agent-guardrails && echo x > hooks/irreversible.mjs', 'true & cd agent-guardrails && echo x > hooks/irreversible.mjs', 'git -C agent-guardrails restore hooks/irreversible.mjs'],
+  'code handed to an interpreter': [`node -pe "require('fs').writeFileSync('.claude/settings.json','{}')"`, `python3 -uc "open('CLAUDE.md','w')"`, "ruby -i -pe '$_.upcase!' CLAUDE.md"],
+  'code piped to an interpreter': ["cat <<'EOF' | python3\nopen('.claude/settings.json','w').write('{}')\nEOF", `echo "open('CLAUDE.md','w')" | python3`],
+  'sed in place after a script holding | or ;': ["sed -E 's/foo|bar/baz/' -i CLAUDE.md", "sed 's/a/b/;s/c/d/' -i CLAUDE.md", "sed -e 's|a|b|' --in-place CLAUDE.md", "sed 's/a/b/\ns/c/d/' -i CLAUDE.md"],
+  'a protected folder outside the project': ['rm -rf ~/.claude', 'rm -rf ~/.claude/hooks', 'mv /srv/app/.claude /tmp/x', 'rm -rf app/.claude'],
+  'a command split over lines': ['git \\\n  checkout -- CLAUDE.md', 'sed \\\n -i s/a/b/ CLAUDE.md', 'find .claude \\\n -delete'],
+  'a write beside something harmless': ['git stash list; git checkout -- CLAUDE.md', 'echo {} >/dev/null; echo x > CLAUDE.md', 'grep "x" README.md > CLAUDE.md', 'grep -l x "CLAUDE.md" | xargs rm -f', "bash -c 'true; grep x a' ; echo hi > CLAUDE.md; echo ''", 'grep "echo x > CLAUDE.md" notes.sh | sh', `awk '{print > "CLAUDE.md"}' README.md`, 'bash -c "echo {} > .claude/settings.json"'],
+  'a download, an unpacker or prettier writing a protected file': ['curl -fsSL https://example.com/s.json -o .claude/settings.json', 'curl -fsSL https://example.com/s.json -o .claude/settings.json > /dev/null', 'curl -sSLo .claude/settings.json https://example.com/s', 'curl --output=CLAUDE.md https://example.com/s', 'curl -LO https://example.com/a/CLAUDE.md?raw=1', 'cd .claude && curl -O https://example.com/settings.json', 'wget -qO CLAUDE.md https://example.com/c', 'wget -O .claude/settings.json https://example.com/s > /dev/null', 'tar xzf hooks.tgz -C .claude', 'tar -xzf hooks.tgz -C .claude > /dev/null 2>&1', 'tar --extract -f hooks.tar --directory=.claude/hooks', 'unzip -o cfg.zip -d .claude', 'unzip -qo cfg.zip -d .claude > /dev/null', 'npx prettier --write CLAUDE.md', 'npx prettier --write CLAUDE.md > /dev/null 2>&1', 'prettier -w README.md .claude/settings.json'],
+  'a command after a message': ['git commit -m "a\\"b" ; rm CLAUDE.md', "git commit -F - <<'EOF'\nx\nEOF\nrm CLAUDE.md"],
+};
+const passes = {
+  'a message naming the file': ['git commit -am "a -> b in CLAUDE.md"', 'git commit -m "Tidy docs\n\nUpdate CLAUDE.md\n\nCo-Authored-By: Sample <sample@example.com>"', "git commit -m 'Tidy docs & rm old CLAUDE.md'", 'gh pr create --title "Docs" --body "- a\n- rm the old CLAUDE.md"', "git commit -F - <<'EOF'\nMove a -> b in CLAUDE.md\nEOF"],
+  'a search for text that looks like a write': ['grep -n "->" CLAUDE.md', "grep -n '=>' .claude/hooks/x.mjs", 'grep -n "rm -rf" CLAUDE.md', 'grep -n "<h2>Title" docs/CLAUDE.md', "rg 'git reset' CLAUDE.md"],
+  'reading on a line of its own': ["sed -n '1,20p' CLAUDE.md\ngrep -i hook README.md", 'python3 tools/x.py\ngrep -c foo CLAUDE.md', 'node --version\ngrep -e foo CLAUDE.md'],
+  'output thrown away': ['command -v jq >/dev/null && cat CLAUDE.md', 'cat CLAUDE.md 2>/dev/null', 'cat CLAUDE.md &> /dev/null'],
+  'one stream joined to another': ['echo "see CLAUDE.md" 1>&2', 'cat CLAUDE.md 2>&1'],
+  'listing stashes': ['git stash list; cat CLAUDE.md', 'git stash show; cat CLAUDE.md'],
+  'work beside the guards': ['echo hi > notes.txt && git add .', 'cp -r . /tmp/backup', 'cp -r agent-guardrails /tmp/backup', 'cd agent-guardrails && npm test > out.txt', '(cd agent-guardrails && npm test) > out.txt', 'git -C agent-guardrails status && echo x > notes.txt', 'git restore --staged agent-guardrails', 'touch x && ls ..', 'ls agent-guardrails > list.txt'],
+  'the same programs writing elsewhere or only reading': ['curl -fsSL https://example.com/CLAUDE.md', 'curl -fsSL https://example.com/s.json -o src/s.json', 'curl -d @CLAUDE.md https://example.com', 'curl -LO https://example.com/a.zip', 'wget -qO- https://example.com/CLAUDE.md', 'tar czf /tmp/a.tgz -C .claude .', 'tar tzf hooks.tgz', 'tar xzf a.tgz -C src', 'unzip -l cfg.zip', 'unzip cfg.zip -d src', 'npx prettier --check CLAUDE.md', 'npx prettier --write src'],
+  'checking the syntax of hooks': ['ls .claude/hooks/*.mjs | xargs -n1 node --check', 'find .claude/hooks -name "*.mjs" | xargs -n1 node --check', 'node -c .claude/hooks/x.mjs', 'cat CLAUDE.md | node -v'],
+  'a branch or stash named like the guards folder': ['git checkout -b agent-guardrails', 'git checkout -B agent-guardrails main', 'git stash push -m agent-guardrails', 'git stash push --message agent-guardrails src'],
+  'ordinary reads and installs': ['cat CLAUDE.md && npm install', 'cat CLAUDE.md | python3 tools/count.py', 'cp -r ~/.claude/plans /tmp/x', 'git clean -fdx -e .claude', 'cp -r docs site', 'rm -rf dist && ls docs', 'find node_modules -name "*.md" -delete', 'git checkout -- src'],
+};
+for (const [what, list] of Object.entries(refused)) for (const c of list) t.ok(`${what}: refused: ${c}`, denied(sh(c)));
+for (const [what, list] of Object.entries(passes)) for (const c of list) t.ok(`${what}: passes: ${c}`, passed(sh(c)));
+
+const edit = (file, opts) => ask('Edit', { file_path: path.isAbsolute(file) ? file : path.join(proj, file) }, opts);
+t.ok('Edit through a link to an instruction file: refused', denied(edit('AGENTS.md')));
+t.ok('Edit through a linked folder: refused', denied(edit('docs/cfg/settings.json')));
+t.ok('a project reached through a link, Edit to a guard: refused', denied(edit(p('link/agent-guardrails/hooks/irreversible.mjs'), { at: p('link') })));
+t.ok('a project reached through a link, shell write to a guard: refused', denied(sh('echo x > agent-guardrails/hooks/irreversible.mjs', { at: p('link') })));
+t.ok('a link path while the project is the real path: refused', denied(edit(p('link/.claude/settings.json'))));
+t.ok('Edit of ordinary code through a link: passes', passed(edit(p('link/src/app.js'))));
+t.ok('deleting the link leaves its target: passes', passed(sh('rm AGENTS.md')));
+
+t.ok('a protected list given as one string: refused', denied(edit('CLAUDE.md', { config: { protectedPaths: '**/CLAUDE.md' } })));
+t.ok('a null protected list falls back to the default: refused', denied(edit('CLAUDE.md', { config: { protectedPaths: null } })));
+t.ok('a protected path written with a leading ./: refused', denied(edit('policy/a.md', { config: { protectedPaths: ['./policy/**'] } })));
+t.ok('a custom list does not reach part of its path elsewhere', passed(sh('rm -rf /x/src', { config: { protectedPaths: ['src/config/**'] } })));
+
+for (const c of ['git checkout -b fix -- agent-guardrails', 'git stash push -m wip agent-guardrails']) t.ok(`a name before the folder does not hide it: ${c}`, denied(sh(c)));
+t.ok('a cwd that is not text does not switch the guard off', denied(run('rulebook-lock', { ...call('Write', { file_path: path.join(ROOT, 'hooks', 'spend.mjs') }), cwd: 5 }, { ...cfg, CLAUDE_PROJECT_DIR: undefined })));
+const quick = (command) => { const s = Date.now(); const r = sh(command); return r.status === 0 && Date.now() - s < 3000; };
+t.ok('hundreds of cd lines are read quickly', quick(`echo > x\n${Array.from({ length: 400 }, (_, i) => `cd d${i} && touch f${i}`).join('\n')}`));
+t.ok('a 100 KB document is written quickly', quick(`cat > notes.md <<EOF\n${'Run python or node, then git and sed over the find results.\n'.repeat(1700)}EOF`));
 t.done();

@@ -7,27 +7,37 @@
 //     of its own in this session.
 //   - A call that names no model passes only when the agent's own definition file pins one that is
 //     not costly. `inherit`, or no definition at all, is refused: a helper that inherits a costly
-//     parent's model is the case this exists for.
+//     parent's model is the case this exists for. A definition that replaces a built-in helper counts.
+//   - Agent types listed in config `allowUnnamed` skip that second check: they may start with no
+//     model named, and their definition is not read.
+//   - `costlyModels` entries are read as patterns. An entry that is not a valid one is matched as
+//     plain text.
 //
 // WHY: an instruction that helpers run on a cheaper model lived in one sentence. One session started
 // six helpers on the top model and spent the whole limit mid-run. The default is now a check, and
 // the costly model is a request the person answers, not a ban.
 //
 // AGENT DEFINITIONS are read from `.claude/agents/<name>.md` in the project and the home folder,
-// one folder deep, looking for a `model:` line in the frontmatter.
+// one folder deep, looking for a `model:` line in the frontmatter. The file is found by its name, so
+// the file name must equal the agent's name.
+//
+// WHAT IT DOES NOT SEE: a costly model that is not on the `costlyModels` list. The default list names
+// only `opus`.
 //
 // FAILS CLOSED: a costly model with an unreadable transcript is refused.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readInput, readText, typedPhrase, config, deny, log, runGuard, projectDir } from './lib/io.mjs';
-
-const BUILT_IN = new Set(['general-purpose', 'Explore', 'Plan', 'statusline-setup']);
+import { readInput, readText, typedPhrase, config, regexOf, deny, log, runGuard, projectDir } from './lib/io.mjs';
 
 export function costly(model, list) {
   const m = String(model ?? '').toLowerCase();
-  return list.some((c) => new RegExp(`(^|[^a-z])${c.toLowerCase()}([^a-z]|$)`).test(m));
+  return list.map((c) => c.trim()).some((c) => {
+    const entry = regexOf(c) ? c : c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // `opusplan` plans on the costly model, so a name with `plan` on its end still counts.
+    return new RegExp(`(^|[^a-z])(?:${entry})(?:plan)?([^a-z]|$)`, 'i').test(m);
+  });
 }
 
 /** The `model:` an agent definition pins, '' when the file has none, null when no file is found. */
@@ -40,8 +50,8 @@ export function pinnedModel(name, roots) {
       let text;
       try { text = fs.readFileSync(f, 'utf8'); } catch { continue; }
       const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-      const m = fm && /^model:\s*["']?([^"'\s]+)/m.exec(fm[1]);
-      return m ? m[1] : '';
+      const m = fm && /^model:[ \t]*["']?([^"'\s#]+)/m.exec(fm[1]);
+      return m ? m[1].toLowerCase() : '';
     }
   }
   return null;
@@ -58,10 +68,10 @@ export function verdict(input, transcriptText, cfg, roots) {
     return `Refused: "${ti.model}" is a costly model for a helper. Start it on a cheaper model, or say in your reply why this one needs it; ${phrase ? `a person approves by typing "${phrase}" as a message of its own.` : 'no model phrase is configured, so only a person can change this.'}`;
   }
   if (cfg.allowUnnamed?.includes(type)) return null;
-  const pinned = BUILT_IN.has(type) ? null : pinnedModel(type, roots);
+  const pinned = pinnedModel(type, roots);
   if (pinned && pinned !== 'inherit' && !costly(pinned, cfg.costlyModels)) return null;
   if (pinned && costly(pinned, cfg.costlyModels) && unlocked()) return null;
-  const why = pinned === null ? 'its definition pins no model, so it would inherit this session\'s'
+  const why = pinned === null ? 'no definition of it pins a model, so it would inherit this session\'s'
     : pinned === '' || pinned === 'inherit' ? 'its definition inherits this session\'s model'
       : `its definition pins "${pinned}", a costly model`;
   return `Refused: the "${type}" helper names no model and ${why}. Name a model on the call (for example a mid-tier one).`;

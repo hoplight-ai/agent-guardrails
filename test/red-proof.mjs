@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dst = fs.mkdtempSync(path.join(os.tmpdir(), 'guardrails-red-'));
-fs.cpSync(ROOT, dst, { recursive: true, filter: (p) => !p.includes(`${path.sep}.git`) });
+fs.cpSync(ROOT, dst, { recursive: true, filter: (p) => path.relative(ROOT, p).split(path.sep)[0] !== '.git' });
 for (const f of fs.readdirSync(path.join(dst, 'hooks'))) {
   if (!f.endsWith('.mjs')) continue;
   const p = path.join(dst, 'hooks', f);

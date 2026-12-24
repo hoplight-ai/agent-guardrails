@@ -36,4 +36,41 @@ t.ok('unnamed built-in general agent: refused', denied(run('agent-model', call({
 t.ok('unnamed, no definition anywhere: refused', denied(run('agent-model', call({ subagent_type: 'ghost' }), env)));
 t.ok('default config treats opus as costly', denied(run('agent-model', call({ model: 'opus' }), { CLAUDE_PROJECT_DIR: P, GUARDRAILS_HOME: H })));
 t.ok('a model with costly name as a part of a word is not costly', passed(run('agent-model', call({ model: 'magnum-opusx' }), env)));
+const type = (subagent_type, e = env) => run('agent-model', call({ subagent_type }), e);
+{
+  const dir = path.join(P, '.claude', 'agents');
+  fs.writeFileSync(path.join(dir, 'blankline.md'), '---\nname: blankline\nmodel:\ndescription: reads files\n---\nbody\n');
+  def(P, 'commented', '# opus for now');
+  def(P, 'shouting', 'Inherit');
+  def(P, 'planner', 'opusplan');
+  def(P, 'thrifty', 'haiku # cheap');
+  def(P, 'quoted', "'Haiku'");
+}
+for (const n of ['blankline', 'commented']) t.ok(`a blank model line pins nothing: ${n}`, denied(type(n)));
+t.ok('inherit is refused in any letter case', denied(type('shouting')));
+for (const n of ['thrifty', 'quoted']) t.ok(`a cheap model with a comment or quotes passes: ${n}`, passed(type(n)));
+t.ok('opusplan on the call counts as opus', denied(run('agent-model', call({ model: 'opusplan' }), env)));
+t.ok('opusplan in a definition counts as opus', denied(type('planner')));
+t.ok('a built-in name with no file of its own is refused', denied(type('Explore')));
+def(P, 'Explore', 'haiku');
+t.ok('a definition that replaces a built-in is read', passed(type('Explore')));
+
+fs.mkdirSync(path.join(P, '.claude', 'agents', 'team'), { recursive: true });
+fs.writeFileSync(path.join(P, '.claude', 'agents', 'team', 'nested.md'), '---\nname: nested\nmodel: haiku\n---\nbody\n');
+t.ok('a definition one folder deep is read', passed(type('nested')));
+t.ok("the person's own home folder is read when no other is set", passed(type('homehelper', { ...env, GUARDRAILS_HOME: '', HOME: H, USERPROFILE: H })));
+
+const withList = (costlyModels) => ({ ...env, ...withConfig({ costlyModels }) });
+const LISTS = [
+  ['a single string', 'opus', 'opus', true],
+  ['null', null, 'opus', true],
+  ['an entry that is not a valid pattern', ['(beta', 'opus'], 'opus', true],
+  ['an entry with spaces around it', [' opus '], 'opus', true],
+  ['an entry with alternatives', ['opus|o3'], 'o3-pro', true],
+  ['an entry with a wildcard', ['gpt-5.*pro'], 'gpt-5.2-pro', true],
+  ['an empty list, which is the owner\'s choice', [], 'opus', false],
+];
+for (const [name, list, model, refuse] of LISTS) t.ok(`costlyModels as ${name}`, (refuse ? denied : passed)(run('agent-model', call({ model }), withList(list))));
+t.ok('allowUnnamed as a string is one name, not any part of it', denied(type('review', { ...env, ...withConfig({ allowUnnamed: 'code-reviewer' }) })));
+t.ok('a type in allowUnnamed starts with no model', passed(type('ghost', { ...env, ...withConfig({ allowUnnamed: ['ghost'] }) })));
 t.done();

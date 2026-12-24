@@ -18,25 +18,81 @@
 // before it was switched on. done-unproven fired on 3.3% of turns and agreed-unchecked on none in
 // that sample; it stays because the opening it catches was the commonest one before the check.
 //
+// WHAT COUNTS AS A CHECK: any command that is not housekeeping (git's own commands but for grep and
+// bisect, opening or merging a pull request, an install, ls, cd, echo and the like), wherever it stands in the line, and any tool that looks something up. What it printed is
+// not read, so a failing test counts too.
+//
+// NOT SEEN: a file written through the shell (cat >, tee, a script), except by sed -i or perl -i; a
+// claim worded in a way the list does not know; a command that a command only names (ssh host "...").
+//
 // FAILS OPEN: an unreadable transcript, or a second pass on the same turn (stop_hook_active),
 // changes nothing.
 
 import { readInput, readText, turnEvents, block, log, runGuard } from './lib/io.mjs';
-import { ownLines, bare } from './lib/words.mjs';
+import { ownLines, bare, sentences } from './lib/words.mjs';
+import { commandsIn, gitVerbAt, stripMessages } from './lib/shell.mjs';
 
-const HOUSEKEEPING = /^(TodoWrite|ToolSearch|ExitPlanMode)$/;
+const HOUSEKEEPING = /^(TodoWrite|ToolSearch|ExitPlanMode|Task(Create|Update|List|Get))$/;
+const LOOKS = /(^|__)(get|list|read|search|describe)_/;
 const EDIT_TOOL = /^(Edit|Write|MultiEdit|NotebookEdit)$|apply_migration$|deploy\w*$/;
-const PUSH_CMD = /\bgit\s+push\b|\bvercel\b[^\n]*(--prod|deploy)|\bnpm\s+run\s+deploy\b|\bdb\s+push\b|\bkubectl\s+apply\b|\bterraform\s+apply\b/;
-const NOT_PROOF_CMD = /^\s*git\s+(add|commit|status|log|diff|show|stash|branch|checkout|switch)\b|^\s*(ls|pwd|echo|cd|mkdir|touch|cp|mv)\b/;
-const PROOF_TOOL = /^(Agent|Task|WebFetch|Read|Grep)$|browser|execute_sql|get_\w*logs?|get_\w*status|screenshot/i;
+const PROOF_TOOL = /^(Agent|Task|WebFetch|Read|Grep)$|browser|execute_sql|get_\w*logs?|get_\w*status|(get|list)_deployments?$|screenshot/i;
 
-const isChange = (e) => e.t === 'use' && (EDIT_TOOL.test(e.name) || (e.name === 'Bash' && PUSH_CMD.test(String(e.input?.command ?? ''))));
-const isProof = (e) => e.t === 'use' && !HOUSEKEEPING.test(e.name) && !isChange(e)
-  && (PROOF_TOOL.test(e.name) || (e.name === 'Bash' && !NOT_PROOF_CMD.test(String(e.input?.command ?? ''))));
+// Commands, each read as its words joined by spaces (a quoted word stays one word).
+const PUSH_CMD = /^npm (\S+ )*run deploy\b|^\S+ (\S+ )*db push\b|^kubectl (\S+ )*apply\b|^terraform (\S+ )*apply\b/;
+const IN_PLACE = /^sed (\S+ )*(-[nErsuz]*i|--in-place)|^perl (\S+ )*-[0-9aFlnpswW]*i/;
+const NAMES_ONLY = /^(echo|printf|grep|rg)$/;
+const GIT_CHECKS = /^(grep|bisect)$/;
+const NO_CHECK = /^gh (pr|issue|release) (create|merge|edit|close|comment|ready|review)\b|^(npm|pnpm|yarn|bun|pip3?) (i|ci|install|add)\b/;
+const QUIET = /^(|ls|pwd|echo|printf|cd|mkdir|touch|cp|mv|rm|chmod|true|false|:|sleep|wait|export|set|source|eval|for|done|fi|case|esac|break|continue|exit|unset|clear|date|which|test|\[|\[\[|kill|pkill|ln|tar|unzip)$/;
+const SHELL = /^(ba|z|da|k)?sh$/;
 
-const CLAIM = /\b(is|are|now|it'?s|they'?re)\s+(now\s+)?(live|fixed|deployed|shipped|done|working|in production)\b|^\W*(fixed|deployed|shipped|done)\b/i;
-const NOT_A_CLAIM = /\b(not|nothing|never|isn'?t|aren'?t|unverified|unproven|untested|until|once|when|if|whether|before)\b/i;
-const AGREE = /^\W*(you(['’]| a)re\s+(absolutely |completely |totally |quite )?right\b|(good|great|fair|nice) (catch|point|call)\b|(agreed|exactly|fair enough)\b)/i;
+const gitVerb = (c) => (c.name === 'git' ? c.args[gitVerbAt(c.args)] ?? '' : null);
+function changes(c) {
+  if (NAMES_ONLY.test(c.name)) return false;
+  const words = [c.name, ...c.args].map((w) => w.replace(/\s+/g, '_'));
+  const line = words.join(' ');
+  const vercel = words.findIndex((w) => /^vercel(@|$)/.test(w));
+  if (vercel >= 0 && words.slice(vercel + 1).some((w) => /^(--prod|deploy$)/.test(w))) return true;
+  return gitVerb(c) === 'push' || PUSH_CMD.test(line) || IN_PLACE.test(line);
+}
+function proves(c) {
+  if (c.piped || changes(c) || QUIET.test(c.name) || NO_CHECK.test([c.name, ...c.args].join(' '))) return false;
+  if (c.name === 'git' && !GIT_CHECKS.test(gitVerb(c))) return false;
+  if (c.name === 'cat' && !c.args.length) return false;
+  // A shell handed its commands as text proves what those commands prove; they are in the list too.
+  return !(SHELL.test(c.name) && (!c.args.length || c.args.some((a) => /^-[a-z]*c[a-z]*$/.test(a))));
+}
+
+/** What one tool call did: it changed something, or it checked something after its last change. */
+function read(e) {
+  if (e.t !== 'use' || HOUSEKEEPING.test(e.name)) return {};
+  if (e.name !== 'Bash') {
+    const change = EDIT_TOOL.test(e.name) && !LOOKS.test(e.name);
+    return { change, proof: !change && PROOF_TOOL.test(e.name) };
+  }
+  const cmds = commandsIn(stripMessages(e.input?.command));
+  const last = cmds.map(changes).lastIndexOf(true);
+  return { change: last >= 0, proof: cmds.slice(last + 1).some(proves) };
+}
+
+const CLAIM = /\b(is|are|now|it's|they're|that's|all)\s+(now\s+)?(live|fixed|deployed|shipped|done|working|in production)\b|\b(has|have) been (live|fixed|deployed|shipped)\b|^\W*(fixed|deployed|shipped|done)\b/i;
+const NOT_A_CLAIM = /\b(not|nothing|never|isn't|aren't|unverified|unproven|untested|until|once|when|if|whether|before|after (it|that|this)('s| is))\b/i;
+// Said anywhere on the line, this is the honest report the guard asks for: the agent saying what it did
+// not run, or that nothing was run. "The job doesn't run twice" describes the work and is not one.
+const RAN = String.raw`(run|ran|running|test(ed|ing)?|verif(y|ied|ying)|check(ed|ing)?|prov(e|ed|en|ing)|confirm(ed|ing)?)\b`;
+const HONEST = new RegExp([
+  String.raw`\bun(verified|proven|tested)\b`,
+  String.raw`\b(i|we)( have| did| could| was| am|'ve|'m)( not| never| unable)( yet| been| able| to| get| \w+ly)* ${RAN}`,
+  String.raw`\b(i|we) (haven't|didn't|couldn't|wasn't|can't|cannot|never)( yet| been| able| to| get| \w+ly)* ${RAN}`,
+  String.raw`(\bnot|n't|\bnever)( yet| been)* (tested|verified|proven|confirmed)\b`,
+  String.raw`\b(no|nothing|none)( \w+){0,2} (was|were|has been|have been|is) (run|tested|verified|checked)\b`,
+  String.raw`\btests? (was|were|has|have)( not|n't)( yet| been)* run\b`,
+  String.raw`\bwithout (running|testing|checking|verifying)\b`,
+].join('|'), 'i');
+const AGREE = /^\W*(yes\W+)?(you('| a)re\s+(absolutely |completely |totally |quite )?right\b|(good|great|fair|nice) (catch|point|call)\b|exactly right\b|agreed(?= (on|that|and)\b| \()|fair enough(?= i\b)|(agreed|exactly|fair enough)(?=[*_]*(\s*[.,!:;—–]|\s+-\s|\s*$)))/i;
+
+const said = (line) => bare(line).replace(/’/g, "'");
+const claims = (line) => !HONEST.test(said(line)) && sentences(said(line)).some((x) => CLAIM.test(x) && !NOT_A_CLAIM.test(x));
 
 export function findings(transcriptText) {
   const ev = turnEvents(transcriptText);
@@ -44,15 +100,15 @@ export function findings(transcriptText) {
   if (!texts.length) return [];
   const out = [];
   const close = texts[texts.length - 1].text;
-  const lastChange = ev.map(isChange).lastIndexOf(true);
+  const did = ev.map(read);
+  const lastChange = did.map((d) => Boolean(d.change)).lastIndexOf(true);
   if (lastChange >= 0) {
-    const proved = ev.slice(lastChange + 1).some(isProof);
-    const claim = ownLines(close).find((l) => CLAIM.test(bare(l)) && !NOT_A_CLAIM.test(bare(l)));
-    if (!proved && claim) out.push({ kind: 'done-unproven', line: claim });
+    const claim = ownLines(close).find(claims);
+    if (claim && !did.slice(lastChange).some((d) => d.proof)) out.push({ kind: 'done-unproven', line: claim });
   }
   const opening = ownLines(texts[0].text)[0] ?? '';
   const lookedUp = ev.some((e) => e.t === 'use' && !HOUSEKEEPING.test(e.name));
-  if (AGREE.test(bare(opening)) && !lookedUp) out.push({ kind: 'agreed-unchecked', line: opening });
+  if (AGREE.test(said(opening)) && !lookedUp) out.push({ kind: 'agreed-unchecked', line: opening });
   return out;
 }
 

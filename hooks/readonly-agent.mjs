@@ -9,8 +9,8 @@
 //   - a shell command passes only when every simple command in it is on the reading list, with no
 //     output redirected to a file and no command substitution;
 //   - a connector tool passes only when the first known verb in its name reads (get, list, search,
-//     read...); a name whose first known verb writes (create, update, delete, send...), or with no
-//     known verb at all, is refused;
+//     read...); a name whose first known verb writes (create, update, delete, send...), a name that
+//     offers a write as well (get_or_create), or one with no known verb at all, is refused;
 //   - starting another agent is refused, because a read-only helper could hand its writes to one.
 //
 // WHY: a declaration the model writes about itself is a sentence, and the helper still had a shell.
@@ -19,63 +19,170 @@
 // WHOSE PROMPT: the helper's own transcript, which opens with its task prompt. The harness may hand a
 // helper's call the parent session's transcript, so the helper's own file is looked for beside it.
 //
-// FAILS CLOSED: a helper whose own transcript cannot be found or read is refused on every judged
+// FAILS CLOSED: a helper whose own transcript cannot be found or read, or holds no prompt yet, is refused on every judged
 // call, because nothing shows it was not started read-only. Listing read-only agent types in
 // `readOnlyAgents` does not depend on the transcript.
+//
+// WHAT IT DOES NOT SEE: what a script file holds (sed -f, awk -f). A program named in a variable set
+// before a reading command (GIT_EXTERNAL_DIFF=...), in the tool's own settings, or by sort
+// --compress-program. file -C, which writes a file. A write that comes after a reading word in a
+// connector's name (status_update).
 
-import { readInput, readText, records, isTyped, typedText, config, deny, log, runGuard, isHelper, helperTranscriptPath } from './lib/io.mjs';
+import { readInput, readText, records, isTyped, typedText, config, deny, log, runGuard, isHelper, helperTranscriptPath, textOf } from './lib/io.mjs';
+import { parseShell, gitVerbAt } from './lib/shell.mjs';
 
-const READING = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'find', 'stat', 'file', 'pwd', 'echo', 'printf', 'sort', 'uniq', 'cut', 'tr', 'diff', 'cmp', 'jq', 'which', 'whoami', 'date', 'basename', 'dirname', 'realpath', 'du', 'df', 'tree', 'sed', 'awk', 'true', 'test', 'node', 'git']);
+const MARKER = 'READ-ONLY:';
+const READING = new Set(['cd', 'ls', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'find', 'stat', 'file', 'pwd', 'echo', 'printf', 'sort', 'uniq', 'cut', 'tr', 'diff', 'cmp', 'jq', 'which', 'whoami', 'date', 'basename', 'dirname', 'realpath', 'du', 'df', 'tree', 'sed', 'awk', 'true', 'test', 'node', 'git']);
 const GIT_READ = new Set(['status', 'log', 'show', 'diff', 'blame', 'branch', 'rev-parse', 'ls-files', 'grep', 'describe', 'shortlog', 'remote', 'tag', 'cat-file', 'merge-base']);
 const WRITE_VERBS = new Set(['create', 'update', 'delete', 'remove', 'insert', 'upsert', 'put', 'patch', 'post', 'send', 'reply', 'forward', 'publish', 'deploy', 'apply', 'execute', 'run', 'write', 'edit', 'move', 'copy', 'rename', 'upload', 'set', 'add', 'merge', 'archive', 'cancel', 'trash', 'share', 'invite', 'navigate', 'click', 'type', 'fill', 'submit', 'start', 'stop', 'restore', 'pause', 'buy', 'generate']);
-const READ_VERBS = new Set(['get', 'list', 'search', 'read', 'find', 'fetch', 'query', 'describe', 'show', 'view', 'count', 'check', 'inspect', 'download', 'lookup', 'resolve', 'screenshot', 'snapshot', 'status', 'logs', 'info']);
+const READ_VERBS = new Set(['get', 'list', 'search', 'read', 'find', 'fetch', 'query', 'describe', 'show', 'view', 'count', 'check', 'inspect', 'download', 'lookup', 'screenshot', 'snapshot', 'status', 'logs', 'info']);
+// These write when they open the name; later in it they describe what is read (app_change_get).
+const FIRST_WRITE_VERBS = new Set(['replace', 'change', 'enable', 'disable', 'rerequest']);
 
 /** The marker line or agent type that declares this helper read-only. Null when it is not declared. */
 export function declared(input, transcriptText, cfg) {
   if (input?.agent_type && (cfg.readOnlyAgents ?? []).includes(input.agent_type)) return true;
   if (!isHelper(input)) return false;
   if (transcriptText === null) return null;
-  const first = records(transcriptText).find((d) => d.type === 'user' && (isTyped(d) || d.isSidechain === true));
-  const text = first ? typedText(first) : '';
-  return new RegExp(`^\\s*${cfg.readOnlyMarker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'm').test(text);
+  const prompts = records(transcriptText).filter((d) => d.type === 'user' && d.isMeta !== true && textOf(d).trim());
+  if (!prompts.length) return null;
+  const first = prompts.find((d) => (isTyped(d) || d.isSidechain === true) && typedText(d).trim());
+  const marker = cfg.readOnlyMarker.trim() ? cfg.readOnlyMarker : MARKER;
+  return new RegExp(`^\\s*${marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'm').test(first ? typedText(first) : '');
 }
 
-function simpleCommands(cmd) {
-  const s = String(cmd).replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (m) => m.replace(/[;&|<>`$()]/g, ' '));
-  return s.split(/&&|\|\||[;|&\n()]/).map((c) => c.trim()).filter(Boolean);
+/** Whether the shell would run a command to build this word. */
+const substitutes = (w) => w.subs.length > 0 || (w.live && /\$\(|`|[<>]\(/.test(w.text));
+
+/** A redirect that writes no file: input, another descriptor (2>&1), or /dev/null. */
+function harmless({ op, target }) {
+  if (!target || op === '<>') return false;
+  return op.startsWith('<') || target.text === '/dev/null' || (op === '>&' && /^(\d+-?|-)$/.test(target.text));
 }
 
+/** True when every command in the text is known to read. Anything not understood, or that breaks the reader, is refused. */
 export function shellReads(cmd) {
-  const raw = String(cmd);
-  const unquoted = raw.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, '""');
-  if (/\$\(|`/.test(unquoted)) return false;
-  if (/(^|[^<>&\d])>>?\s*(?!&|\/dev\/null)\S/.test(unquoted)) return false;
-  for (const c of simpleCommands(raw)) {
-    const words = c.split(/\s+/).filter((w) => !/^\w+=/.test(w));
-    const head = (words[0] ?? '').split('/').pop();
-    if (!READING.has(head)) return false;
-    if (head === 'git' && !gitReads(words)) return false;
-    // sed writes with -i (alone or in a cluster such as -Ei), and its w, W and e commands write or run.
-    if (head === 'sed' && (words.some((w) => /^-[a-zA-Z]*i/.test(w) || /^--in-place/.test(w)) || /(^|[\s;{}'"/0-9$])[wWe](\s|$)/.test(c.replace(/^\S+/, '')))) return false;
-    if (head === 'find' && words.some((w) => /^-(delete|exec|execdir|ok|okdir|fprint|fls)/.test(w))) return false;
-    if (head === 'sort' && words.some((w) => /^-[a-zA-Z]*o|^--output/.test(w))) return false;
-    if (head === 'uniq' && words.slice(1).filter((w) => !w.startsWith('-')).length > 1) return false;
-    if (head === 'tree' && words.some((w) => /^-o$/.test(w))) return false;
-    // node runs any code it is handed, so only a version check reads.
-    if (head === 'node' && !(words.length === 2 && (words[1] === '--version' || words[1] === '-v'))) return false;
+  try { return allRead(String(cmd)); } catch { return false; }
+}
+
+function allRead(src) {
+  return parseShell(src).every((c) => {
+    if ([...c.words, ...c.redirects.map((r) => r.target).filter(Boolean)].some(substitutes)) return false;
+    if (c.heredocs.some((h) => !h.quoted && /\$\(|`/.test(src.slice(h.start, h.end)))) return false;
+    if (!c.redirects.every(harmless)) return false;
+    // A variable set before the command; one whose value holds a space is refused, since it may be a command.
+    const at = c.words.findIndex((w) => !/^\w+=\S*$/.test(w.text));
+    // A path counts only in the system's own program folders: ./scripts/test is not test.
+    const name = /^(?:(?:\/usr(?:\/local)?|\/opt\/homebrew)?\/bin\/)?([^/]+)$/.exec(c.words[at]?.text ?? '')?.[1];
+    if (!READING.has(name)) return false;
+    const words = c.words.slice(at + 1);
+    const args = words.map((w) => w.text);
+    if (name === 'sed') return !sedWrites(words.map((w) => expanded(w, src)));
+    return !Object.hasOwn(WRITES, name) || !WRITES[name](args);
+  });
+}
+
+const some = (re) => (args) => args.some((a) => re.test(a));
+
+// The ways a reading command writes a file or runs a program.
+const WRITES = {
+  git: (args) => !gitReads(args),
+  awk: (args) => args.some((a) => /^(-i|--i)/.test(a) || awkWrites(a)),
+  find: some(/^(;$|-(delete|exec|execdir|ok|okdir|fprint|fls))/),
+  sort: some(/^(-[a-zA-Z]*o|--o)/),
+  uniq: (args) => args.filter((a) => !a.startsWith('-')).length > 1,
+  tree: some(/^-[a-zA-Z]*o/),
+  date: some(/^(-[uR]*s|--s)/),
+  rg: some(/^--pre(=|$)/),
+  // node runs any code it is handed, so only a version check reads.
+  node: (args) => !(args.length === 1 && /^(--version|-v)$/.test(args[0])),
+};
+
+/** A word with its shell variables as a line number, since a variable is not a sed command. */
+function expanded(w, src) {
+  return src.slice(w.start, w.end).includes("'") ? w.text : w.text.replace(/\$(?:\{[^}]*\}|[A-Za-z_]\w*)/g, '1');
+}
+
+/** sed writes with -i (alone or in a cluster such as -Ei; -I on a Mac) or with a script that does. */
+function sedWrites(args) {
+  if (args.some((a) => /^(-[a-zA-Z]*[iI]|--i)/.test(a))) return true;
+  const scripts = [];
+  const plain = [];
+  let fromFile = false;
+  for (let k = 0; k < args.length; k += 1) {
+    if (!args[k].startsWith('-')) { plain.push(args[k]); continue; }
+    // -e SCRIPT, -f FILE and their long forms take a value, joined or as the next word.
+    const m = /^(?:-[a-zA-Z]*?|--(?=e|fi))([ef])([\s\S]*)$/.exec(args[k]);
+    if (!m) { if (/^(-[a-zA-Z]*l|--l[a-z-]*)$/.test(args[k]) && /^\d+$/.test(args[k + 1] ?? '')) k += 1; continue; }
+    const joined = args[k].startsWith('--') ? /=([\s\S]*)/.exec(m[2])?.[1] : m[2] || undefined;
+    const value = joined ?? args[k += 1] ?? '';
+    if (m[1] === 'e') scripts.push(value);
+    else fromFile = true;
   }
-  // awk's script sits in quotes, which the split above blanks, so its writes are looked for in the raw command.
-  // print or printf followed by > or | writes a file or runs a command; system() and getline run one.
-  if (/\b[gnm]?awk\b/.test(raw) && /system\s*\(|\bprintf?\b[^;}]*?[>|]|\bgetline\b/.test(raw.replace(/^[^']*'|'[^']*$/g, ''))) return false;
-  return true;
+  if (!scripts.length && !fromFile) scripts.push(plain[0] ?? '');
+  return sedScriptWrites(scripts.join('\n'));
+}
+
+/** Whether a sed script holds a w, W or e command, or an s with a w or e flag. True when it cannot be followed. */
+function sedScriptWrites(script) {
+  let i = 0;
+  const lastClose = script.lastIndexOf(']');
+  const BRACKET = /\[\^?\]?(?:\[:\w+:\]|[^\]])*\]/y;
+  const past = (delimiter, isPattern) => {
+    for (; i < script.length && script[i] !== delimiter; i += 1) {
+      if (script[i] === '\\') i += 1;
+      else if (isPattern && script[i] === '[' && i < lastClose) {
+        BRACKET.lastIndex = i;
+        if (BRACKET.test(script)) i = BRACKET.lastIndex - 1;
+      }
+    }
+    i += 1;
+  };
+  const skip = (re) => { re.lastIndex = i; const text = re.exec(script)?.[0] ?? ''; i += text.length; return text; };
+  while (i < script.length) {
+    skip(/[\s;{}!,~+$\d]*/y);
+    if (i >= script.length) return false;
+    const c = script[i];
+    i += 1;
+    if (c === '/' || c === '\\') {
+      if (c === '\\') i += 1;
+      past(c === '/' ? c : script[i - 1], true);
+      if (i > script.length) return true;
+      skip(/[IM]*/y);
+    } else if (c === 's' || c === 'y') {
+      const delimiter = script[i];
+      i += 1;
+      past(delimiter, c === 's');
+      past(delimiter, false);
+      if (i > script.length || /[we]/.test(skip(/\w*/y))) return true;
+    } else if ('aicrR#'.includes(c)) past('\n', false);
+    else if (':btT'.includes(c)) skip(/[ \t]*[^\s;}]*/y);
+    else if (!'dDgGhHxpPnNlLqQzF='.includes(c)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether awk text writes: print or printf followed by > or |, system() or getline. Text in awk's own
+ * quotes and patterns does not count.
+ */
+function awkWrites(text) {
+  // A quote or pattern that never closes is kept as it stands, and so is a comment, so what follows is still judged.
+  const code = text.replace(/"(?:\\[\s\S]|[^"\\\n])*("?)|#[^\n]*|(^|[(,{}!~&|;\n][ \t]*)\/(?:\\.|\[[^\]\n]{0,99}\]|[^/\\\n])*(\/?)/g,
+    (m, quote, lead, slash) => (quote || slash ? `${lead ?? ''}""` : m));
+  if (/\bsystem\s*\(|\bgetline\b/.test(code)) return true;
+  return code.split(/[;}]/).some((part) => { const at = part.search(/\bprintf?\b/); return at >= 0 && /[>|]/.test(part.slice(at)); });
 }
 
 /** git reads only with a reading subcommand, and branch, tag and remote only when they list. */
 function gitReads(words) {
-  const at = words.findIndex((w, i) => i > 0 && !w.startsWith('-'));
+  const at = gitVerbAt(words);
+  // A setting given on the command line can name a program to run.
+  if (words.slice(0, Math.max(at, 0)).some((w) => /^(-c|--config-env)/.test(w))) return false;
   const sub = words[at] ?? '';
   if (!GIT_READ.has(sub)) return false;
   const rest = words.slice(at + 1);
+  if (sub === 'grep' && rest.some((w) => /^(-[^-efABCm]*O|--op)/.test(w))) return false;
   if (rest.some((w) => /^--output\b/.test(w))) return false;
   const args = rest.filter((w) => !w.startsWith('-'));
   const listing = rest.some((w) => /^(-l|--list|--contains|--merged|--no-merged|--points-at)$/.test(w));
@@ -89,7 +196,11 @@ export function connectorWrites(tool) {
   const part = tool.split('__').slice(2).join('__') || '';
   if (!part) return true;
   const words = part.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().split(/[_\-.]+/);
-  for (const w of words) {
+  if (FIRST_WRITE_VERBS.has(words[0])) return true;
+  if (words.some((w, i) => /^(or|and)$/.test(words[i - 1] ?? '') && (WRITE_VERBS.has(w) || FIRST_WRITE_VERBS.has(w)))) return true;
+  for (const [i, w] of words.entries()) {
+    // Resolving a comment closes it; resolving a library or project looks up its id.
+    if (w === 'resolve') return !/^(library|project)$/.test(words[i + 1] ?? '');
     if (READ_VERBS.has(w)) return false;
     if (WRITE_VERBS.has(w)) return true;
   }
@@ -115,7 +226,8 @@ export function verdict(input, transcriptText, cfg) {
 runGuard(import.meta.url, () => {
   const input = readInput();
   if (!input) return;
-  const cfg = config(input, { readOnlyMarker: 'READ-ONLY:', readOnlyAgents: [] });
+  if (typeof input.cwd !== 'string') delete input.cwd; // a crash here would let the call through
+  const cfg = config(input, { readOnlyMarker: MARKER, readOnlyAgents: [] });
   // The helper's own transcript opens with its task prompt; the parent's would show the person's first message instead.
   const own = isHelper(input) ? helperTranscriptPath(input) : null;
   const transcript = own ? readText(own) : null;

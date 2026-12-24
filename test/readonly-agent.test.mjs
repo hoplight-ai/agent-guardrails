@@ -67,4 +67,50 @@ t.ok('a connector screenshot passes', passed(run('readonly-agent', call('mcp__sc
   t.ok('parent transcript given, helper\'s own file missing: refused', denied(run('readonly-agent', { tool_name: 'Write', tool_input: { file_path: 'a.js' }, transcript_path: parent, agent_id: 'h2' })));
   t.ok('agent_transcript_path is read first', passed(run('readonly-agent', { tool_name: 'Write', tool_input: { file_path: 'a.js' }, transcript_path: parent, agent_id: 'h3', agent_transcript_path: rw })));
 }
+
+// ── Commands and connector names found in review ────────────────────────────────────────────────
+const verdicts = (what, refused, commands) => {
+  for (const c of commands) {
+    const r = run('readonly-agent', call('Bash', { command: c }));
+    t.ok(`${what}: ${c.slice(0, 90)}`, refused ? denied(r) : passed(r));
+  }
+};
+verdicts('a substitution inside double quotes is refused', true, ['echo "$(touch x)"', 'echo "done: `touch x`"', `echo "it's $(touch x) isn't"`, 'echo $((1+$(touch x)))', 'cat <<EOF\n$(touch x)\nEOF']);
+verdicts('a redirect to a file is refused', true, ['ls 1> out.txt', 'grep -rn foo src 2> err.txt', 'cat file1>out.txt', 'cat a <> new.txt', 'ls > /dev/nullx', 'ls >& out.txt', 'ls 2>&1& rm x']);
+verdicts('a redirect that writes no file passes', false, ['ls 2>&1', 'grep -rn foo src 2>&1 | head -20', 'cat a >/dev/null 2>&1', 'echo x >&2', 'cat a &>/dev/null', 'cat a >> /dev/null', 'git branch -a 2>/dev/null', 'node --version 2>/dev/null', 'uniq < a.txt', "cat <<'EOF'\nit's text\nEOF"]);
+verdicts('a sed script that writes or runs is refused', true, ["sed 's#a#b#w out.txt' a.js", "sed 's/a/b/gw out.txt' a.js", "sed 's/^/touch /e' a.txt", "sed -n '/x/s,a,b,w out.txt' a.js", "sed -ne 'p' -e 'w out.txt' a.js", 'sed --in-pl s/a/b/ a.js', "sed '-i' 's/a/b/' a.js", "sed -I .bak 's/a/b/' a.js"]);
+verdicts('a sed script that prints passes', false, ["sed -n '1,20p' docs/api/v2/web.md", "sed -n '1,5p' 'web/app.js'", "sed 's/ e / /' a.txt", "sed -n '/foo e bar/p' a.js", 'sed -n "${from},${to}p" a.js', 'sed -n "$from,$to p" a.js', "sed ':a;N;$!ba;s/\\n/ /g' a.txt", "sed -E 's/[^[:space:]/]+/w/g; /^$/d' a.txt", "sed -e 's|/w e|x|' -e '$d' a.txt", "sed 's/a/b/;s/we/ew/2' a.txt"]);
+verdicts('awk that writes or runs is refused', true, [`awk '{print $1 "; " $2 > "out.txt"}' a.txt`, `awk '{print "{" $1 "}" > "out.json"}' a.txt`, `awk "BEGIN{system(\\"touch x\\")}" 'a.txt'`, `awk -F'|' "{print > \\"out.txt\\"}" a.txt`, "awk -i inplace '{print $1}' a.txt", `awk '/"/ {print > "out.txt"}' a.txt`, `awk -F'"' '{print $2 > "o"}' a.txt`]);
+verdicts('awk that prints passes', false, ["grep print a.js | awk '{print $1}'", "awk '{print $1}' a.txt | grep print | head", `awk '{print $1 " | " $2}' a.txt`, `awk '{print $1 " -> " $2}' a.txt`, `awk -F'"' '{print $2}' a.txt`]);
+verdicts('a program that only shares a reading name is refused', true, ['./scripts/test', 'bin/test --all', './test']);
+verdicts('a reading program in a system folder passes', false, ['/usr/bin/grep x a', '/bin/ls']);
+verdicts('a quoted writing flag is refused', true, ['find . -name "*.tmp" "-delete"', "find . -type f '-exec' rm {} +", 'sort "-o" out.txt a.txt', 'git diff "--output=out.txt"']);
+verdicts('an option that runs a program is refused', true, ['rg --pre ./run.sh foo src', 'rg --pre=./run.sh foo', "git grep -O'touch x' foo", 'git grep -nO./run.sh foo', 'git grep --open-files-in-pager=./run.sh foo']);
+verdicts('a command set in a variable before git is refused', true, ["GIT_EXTERNAL_DIFF='touch x' git diff"]);
+verdicts('a sed script that breaks off is refused', true, ["sed 's/a' a.txt", "sed '/a\\' a.txt"]);
+verdicts('options that only look like those pass', false, ['rg --pretty foo', "rg --pre-glob '*.gz' foo", 'git grep -eOpen', 'GIT_PAGER=cat git log -3', 'date -d yesterday +%F', 'date -Iseconds', 'tree --noreport']);
+verdicts('setting the clock or a shortened output option is refused', true, ["date -s '2020-01-01'", 'date --set=2020-01-01', 'sort --out=out.txt a.txt', 'tree -ao out.html']);
+verdicts('git\'s own option values are not its verb', true, ['git -C log commit -m x', 'git -C show push', 'git --git-dir log push', 'git -c alias.log=!./run.sh log', 'git -c core.fsmonitor=./run.sh status', 'git --config-env=core.pager=X log']);
+verdicts('git -C before a reading verb passes', false, ['git -C src log --oneline', 'git -C /repo status', 'git --no-pager log -3']);
+verdicts('quotes and comments do not hide a later command', true, ["grep don\\'t a.txt > out.txt; echo 'done'", "ls # what's here\nls > out.txt # that's it", "echo '\n# a' ; rm x", "cat <<'EOF'\nit's\nEOF\nrm x\necho 'a'", 'cd src && rm x', 'find . -name x \\; rm y', 'sudo ls', 'ls | xargs cat', 'cat <(rm x)', 'if true; then rm x; fi']);
+verdicts('cd, comments, line joins and escapes pass', false, ['cd src && ls', '# list the files\nls', 'grep -rn foo \\\n  src', 'grep foo\\|bar a.js', 'find . \\( -name a -o -name b \\)', "grep -n '$(' a.sh", 'grep -E "a|b;c > d" a.txt']);
+
+for (const n of ['x__get_or_create_drive', 'x__getOrCreateUser', 'x__search_and_replace', 'x__resolve_comment', 'x__agents_resolve_conversation', 'x__documents_comments_resolve', 'x__change_thread_resolve_status', 'x__rerequest_check', 'x__enable_query_logs']) t.ok(`connector name that writes is refused: ${n}`, denied(run('readonly-agent', call(`mcp__${n}`, {}))));
+for (const n of ['x__custom_app_change_get', 'x__get_agent_run', 'x__get_post', 'x__resolve-library-id', 'x__resolve_project_session']) t.ok(`connector name that reads passes: ${n}`, passed(run('readonly-agent', call(`mcp__${n}`, {}))));
+
+const write = { file_path: 'a.js' };
+for (const [what, recs] of [['is empty', []], ['holds no prompt yet', [{ type: 'system' }, { type: 'assistant', isSidechain: true, message: { role: 'assistant', content: [] } }]], ['opens with a harness note', [{ ...prompt('context'), isMeta: true }, prompt('READ-ONLY: look only')]]]) {
+  t.ok(`a helper whose transcript ${what} is refused`, denied(run('readonly-agent', call('Write', write, transcript(recs, { helper: true })))));
+}
+t.ok('a helper whose prompt came wrapped as an agent message writes freely', passed(run('readonly-agent', call('Write', write, transcript([prompt('<teammate-message from="lead">Fix it</teammate-message>')], { helper: true })))));
+for (const readOnlyMarker of [null, ['READ-ONLY:', 'RO:'], 7]) t.ok(`a marker of the wrong type falls back to the default: ${JSON.stringify(readOnlyMarker)}`, denied(run('readonly-agent', call('Write', write), withConfig({ readOnlyMarker }))));
+t.ok('a blank marker does not hold every helper', passed(run('readonly-agent', call('Write', write, rw), withConfig({ readOnlyMarker: ' ' }))));
+t.ok('one agent type written as a plain string counts', denied(run('readonly-agent', { ...call('Edit', {}, rw), agent_type: 'reader', agent_id: 'x' }, withConfig({ readOnlyAgents: 'reader' }))));
+t.ok('a cwd that is not text does not switch the guard off', denied(run('readonly-agent', { ...call('Write', write), cwd: 5 }, { CLAUDE_PROJECT_DIR: undefined, GUARDRAILS_CONFIG: undefined })));
+
+for (const [what, command] of [['escaped quotes', `echo "${'\\"'.repeat(50000)}`], ['awk quotes', `awk '${'print "\\"'.repeat(11000)}' a`], ['awk patterns', `awk '${'(/[a'.repeat(25000)}' a`], ['sed brackets', `sed 's/${'['.repeat(100000)}/b/' a`]]) {
+  const began = Date.now();
+  run('readonly-agent', call('Bash', { command }));
+  t.ok(`100 KB of ${what} is judged in time`, Date.now() - began < 2000);
+}
 t.done();
