@@ -19,10 +19,14 @@
 // that sample; it stays because the opening it catches was the commonest one before the check.
 //
 // WHAT COUNTS AS A CHECK: any command that is not housekeeping (git's own commands but for grep and
-// bisect, opening or merging a pull request, an install, ls, cd, echo and the like), wherever it stands in the line, and any tool that looks something up. What it printed is
-// not read, so a failing test counts too.
+// bisect, opening or merging a pull request, an install, ls, cd, echo and the like), wherever it stands
+// in the line, and these tools: reading a file, searching code, fetching a page, a browser or a
+// screenshot, a database query, logs, a status, a list of deployments, and a helper. What it printed
+// is not read, so a failing test counts too.
 //
-// NOT SEEN: a file written through the shell (cat >, tee, a script), except by sed -i or perl -i; a
+// NOT SEEN: a check that reads another command's output through a pipe (`echo x | node test.mjs`), and
+// a look-up tool outside the list above (a web search, another connector); a turn that used only those
+// is sent back once. A file written through the shell (cat >, tee, a script), except by sed -i or perl -i; a
 // claim worded in a way the list does not know; a command that a command only names (ssh host "...").
 //
 // FAILS OPEN: an unreadable transcript, or a second pass on the same turn (stop_hook_active),
@@ -91,7 +95,9 @@ const HONEST = new RegExp([
 ].join('|'), 'i');
 const AGREE = /^\W*(yes\W+)?(you('| a)re\s+(absolutely |completely |totally |quite )?right\b|(good|great|fair|nice) (catch|point|call)\b|exactly right\b|agreed(?= (on|that|and)\b| \()|fair enough(?= i\b)|(agreed|exactly|fair enough)(?=[*_]*(\s*[.,!:;—–]|\s+-\s|\s*$)))/i;
 
-const said = (line) => bare(line).replace(/’/g, "'");
+// Bold and italics around a word are markup, not wording: `now **fixed**` says fixed.
+const EMPHASIS = /(?<![A-Za-z0-9*_])[*_]{1,3}(?=[A-Za-z0-9])|(?<=[A-Za-z0-9][.!?,:;]?)[*_]{1,3}(?![A-Za-z0-9*_])/g;
+const said = (line) => bare(line).replace(/’/g, "'").replace(EMPHASIS, '');
 const claims = (line) => !HONEST.test(said(line)) && sentences(said(line)).some((x) => CLAIM.test(x) && !NOT_A_CLAIM.test(x));
 
 export function findings(transcriptText) {

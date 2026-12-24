@@ -188,6 +188,7 @@ export function config(input, defaults = {}) {
       const list = (typeof v === 'string' ? [v] : Array.isArray(v) ? v : []).filter((x) => typeof x === 'string' && x.trim());
       out[k] = list.length || (Array.isArray(v) && !v.length) ? list : d;
     } else if (typeof d === 'string' && typeof v !== 'string') out[k] = d;
+    else if (d && typeof d === 'object' && !Array.isArray(d) && (!v || typeof v !== 'object' || Array.isArray(v))) out[k] = d;
     else if (v === null) out[k] = d;
   }
   return out;
@@ -259,7 +260,8 @@ function notesFile(session) {
 export function holdNote(session, hook, text) {
   try {
     const f = notesFile(session);
-    if (f) fs.appendFileSync(f, JSON.stringify({ hook, text }) + '\n', { mode: 0o600 });
+    // A turn another guard sent back stops twice; the same note is held once.
+    if (f && !records(readText(f)).some((n) => n.hook === hook && n.text === text)) fs.appendFileSync(f, JSON.stringify({ hook, text }) + '\n', { mode: 0o600 });
   } catch { /* a note that cannot be held is dropped */ }
 }
 
