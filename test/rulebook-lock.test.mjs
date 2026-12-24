@@ -199,4 +199,22 @@ shAllowed('the same prefixes before a harmless command pass', ['echo `#`; ls', '
   shAllowed('reading the session record passes', [`tail -3 ${none}`, `grep -c user ${none}`, `wc -l ${none}`]);
   shAllowed('writing beside another session record passes', [`echo hi > ${path.join(path.dirname(typed), 'notes.txt')}`]);
 }
+
+// ── Found when the fixes above were themselves reviewed ─────────────────────────────────────────
+// A helper's own record is found beside the session's when the call names only the helper, and by its real path.
+{
+  const dir = path.join(none.slice(0, -'.jsonl'.length), 'subagents');
+  fs.mkdirSync(dir, { recursive: true });
+  const own = path.join(dir, 'agent-b7.jsonl');
+  fs.writeFileSync(own, '{"type":"user","isSidechain":true,"message":{"role":"user","content":"READ-ONLY: look only"}}\n');
+  const helper = (tool_name, tool_input) => runFile([path.join(HOOK, 'rulebook-lock.mjs')], { tool_name, tool_input, transcript_path: none, agent_id: 'b7', cwd: proj }, { env: { ...process.env, CLAUDE_PROJECT_DIR: proj, GUARDRAILS_LOG: p('log.jsonl'), GUARDRAILS_CONFIG: cfg.GUARDRAILS_CONFIG } }).stdout.includes('"deny"');
+  t.ok('a helper named only by its id cannot write its own record', helper('Write', { file_path: own, content: 'x' }));
+  t.ok('a helper named only by its id cannot append to its own record', helper('Bash', { command: `echo x >> ${own}` }));
+  const real = path.join(p('real-records'), 'r.jsonl');
+  fs.mkdirSync(path.dirname(real), { recursive: true });
+  fs.writeFileSync(real, '{"type":"user","message":{"role":"user","content":"hello"}}\n');
+  fs.symlinkSync(path.dirname(real), p('linked-records'));
+  const linked = (command) => runFile([path.join(HOOK, 'rulebook-lock.mjs')], { tool_name: 'Bash', tool_input: { command }, transcript_path: path.join(p('linked-records'), 'r.jsonl'), cwd: proj }, { env: { ...process.env, CLAUDE_PROJECT_DIR: proj, GUARDRAILS_LOG: p('log.jsonl'), GUARDRAILS_CONFIG: cfg.GUARDRAILS_CONFIG } }).stdout.includes('"deny"');
+  t.ok('a record named through a linked folder is protected under its real path', linked(`echo x >> ${real}`));
+}
 t.done();

@@ -309,4 +309,27 @@ const STILL_TYPED = {
   'typed between two closed pasted blocks': `\`\`\`\nlog\n\`\`\`\n${PHRASE}\n\`\`\`\nmore\n\`\`\``,
 };
 for (const [what, content] of Object.entries(STILL_TYPED)) t.ok(`${what} still unlocks`, passed(run('irreversible', bash('git branch -D old', transcript([user('go'), typedRec({}, content)])), cfg)));
+
+// ── Found when the fixes above were themselves reviewed ─────────────────────────────────────────
+// A bracket inside quotes does not stretch a sum over the commands after it.
+refuses('a sum ends at its own closing brackets', [
+  'echo $(( $(echo 1 "((" > /dev/null; echo 1) )) ; git push origin "+main" ; : "))"',
+  'echo $(( $(echo 1 "((" > /dev/null; echo 1) )) ; \\rm -rf src ; : "))"',
+  'echo $(( $(echo 1 "((" > /dev/null; echo 1) )) ; git checkout "HEAD" src/app.js ; : "))"',
+]);
+// A pasted document in a four-mark fence that shows the phrase in its own three-mark block is still a paste.
+t.ok('a pasted block holding a shorter block does not unlock', denied(run('irreversible', bash('git branch -D old', transcript([user('go'), typedRec({}, `\`\`\`\`md\nTo unlock, type:\n\`\`\`\n${PHRASE}\n\`\`\`\n\`\`\`\``)])), cfg)));
+// SQL that is not given as text cannot be read, so it is not waved through.
+t.ok('a query given as a list is refused', denied(run('irreversible', { tool_name: 'mcp__db__execute_sql', tool_input: { query: ['drop table users'] }, transcript_path: none, session_id: 's' }, cfg)));
+t.ok('a query given as text beside no second name still passes', passed(run('irreversible', { tool_name: 'mcp__db__execute_sql', tool_input: { query: 'select 1' }, transcript_path: none, session_id: 's' }, cfg)));
+{
+  const began = Date.now();
+  run('irreversible', bash(`echo \`${'#\n'.repeat(1000000)}\``, none), cfg);
+  t.ok('2 MB of comment lines inside backticks is read in time', Date.now() - began < 6000, `${Date.now() - began} ms`);
+}
+{
+  const began = Date.now();
+  const r = run('irreversible', bash('git branch -D old', transcript([user('go'), typedRec({}, '<system-reminder '.repeat(24000))])), cfg);
+  t.ok('400 KB of opening tags that never close is read in time', denied(r) && Date.now() - began < 6000, `${Date.now() - began} ms`);
+}
 t.done();

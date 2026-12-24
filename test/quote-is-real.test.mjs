@@ -106,4 +106,13 @@ for (const content of ['User: "delete the\nproduction database tonight;"', 'User
   t.ok('160 KB of labels with no closing mark is judged in time', Date.now() - began < 8000, `${Date.now() - began} ms`);
   t.ok('a quotation too long to check is refused, not waved through', denied(run('quote-is-real', write(`User: "${'delete the production database tonight '.repeat(140)}"`))));
 }
+
+// ── Found when the fixes above were themselves reviewed ─────────────────────────────────────────
+// Blank space around the colon, however much, does not hide the quotation.
+for (const gap of [' '.repeat(201), '\t'.repeat(250)]) t.ok(`a wide gap after the label is still read: ${gap.length} characters`, denied(run('quote-is-real', write(`User:${gap}"ship it without any review at all"`))));
+t.ok('a wide gap before the colon is still read', denied(run('quote-is-real', write(`User${' '.repeat(300)}: "ship it without any review at all"`))));
+// A long value under a lower-case key in a code or data file is not an attribution, long or short.
+for (const [name, text] of [['src/fixture.js', `const row = { user: "${'lorem ipsum '.repeat(380)}" };\n`], ['test/fixture.yaml', `user: "${'lorem ipsum '.repeat(380)}"\n`]]) {
+  t.ok(`a long value under a lower-case key passes: ${name}`, passed(run('quote-is-real', { tool_name: 'Write', tool_input: { file_path: name, content: text }, transcript_path: tp })));
+}
 t.done();
