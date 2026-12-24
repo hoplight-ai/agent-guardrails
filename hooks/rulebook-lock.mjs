@@ -176,6 +176,8 @@ const CODE_FLAG = /^(-[a-zA-Z]*[cepi][a-zA-Z]*|--eval|--print)$/;
 const IN_PLACE = /^(-[a-zA-Z]*i|--in-place)/;
 
 const plain = (args) => args.filter((a) => !a.startsWith('-'));
+/** Add every item, one at a time: a command can hold more words than a single call takes as arguments. */
+const add = (to, items) => { for (const x of items) to.push(x); };
 
 /** The values of an option: short, alone or closing a cluster (`-o F`, `-oF`, `-sLo F`), or long (`--output F`, `--output=F`). */
 function valuesOf(args, letter, long) {
@@ -192,7 +194,7 @@ function valuesOf(args, letter, long) {
 function filled(name, args) {
   if (name === 'curl') {
     const to = valuesOf(args, 'o', '--output');
-    if (args.some((a) => /^(-[fsSLkgivIjNRJ#0-9]*O|--remote-name)/.test(a))) to.push(...args.map((a) => a.split(/[?#]/)[0]).filter((a) => /[^/]\/[^/]+$/.test(a)).map((a) => path.posix.basename(a)));
+    if (args.some((a) => /^(-[fsSLkgivIjNRJ#0-9]*O|--remote-name)/.test(a))) add(to, args.map((a) => a.split(/[?#]/)[0]).filter((a) => /[^/]\/[^/]+$/.test(a)).map((a) => path.posix.basename(a)));
     const dir = valuesOf(args, '(?!)', '--output-dir').at(-1);
     return dir ? to.filter(Boolean).map((f) => path.isAbsolute(f) ? f : path.join(dir, f)) : to;
   }
@@ -207,22 +209,22 @@ function filled(name, args) {
 /** The words one command writes to, when its name and options say so. */
 function writtenBy({ name, args, redirects }) {
   const to = redirects.filter((r) => r.target && r.op.includes('>') && !(r.op === '>&' && /^(\d+-?|-)$/.test(r.target.text))).map((r) => r.target.text);
-  if (ALL_ARGS.test(name)) to.push(...plain(args));
+  if (ALL_ARGS.test(name)) add(to, plain(args));
   if (LAST_ARG.test(name) || name === 'mv') {
     const t = name === 'rsync' ? -1 : args.indexOf('-t');
     const long = args.find((a) => a.startsWith('--target-directory='));
     to.push(t >= 0 ? args[t + 1] : long ? long.slice(long.indexOf('=') + 1) : plain(args).at(-1));
   }
-  to.push(...filled(name, args));
-  if (name === 'dd') to.push(...args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3)));
-  if (/^(sed|perl|ruby)$/.test(name) && args.some((a) => IN_PLACE.test(a))) to.push(...plain(args));
+  add(to, filled(name, args));
+  if (name === 'dd') add(to, args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3)));
+  if (/^(sed|perl|ruby)$/.test(name) && args.some((a) => IN_PLACE.test(a))) add(to, plain(args));
   if (name === 'git') {
     const [verb, ...rest] = args.slice(Math.max(gitVerbAt(args), 0));
     const unstage = verb === 'restore' && rest.some((a) => /^(-S|--staged)$/.test(a)) && !rest.some((a) => /^(-W|--worktree)$/.test(a));
     // The word after these names a branch or is a message, not a file.
     const label = { checkout: /^(-b|-B|--orphan)$/, stash: /^(-m|--message)$/ }[verb];
     const files = rest.filter((a, k) => !label?.test(rest[k - 1] ?? ''));
-    if (/^(checkout|restore|stash|mv|rm)$/.test(verb) && !unstage && !(verb === 'stash' && /^(list|show)$/.test(rest[0]))) to.push(...plain(files));
+    if (/^(checkout|restore|stash|mv|rm)$/.test(verb) && !unstage && !(verb === 'stash' && /^(list|show)$/.test(rest[0]))) add(to, plain(files));
   }
   return to.filter(Boolean);
 }
@@ -236,7 +238,7 @@ function maybeWritten(commands, i) {
   const words = code ? pathWords(args.join(' ')) : [];
   if (piped && (FED_BY_XARGS.test(name) || (runs && !code && !plain(args).length))) {
     let k = i;
-    do { k -= 1; if (k >= 0) words.push(...pathWords([...commands[k].args, ...commands[k].heredocs].join(' '))); } while (k >= 0 && commands[k].piped);
+    do { k -= 1; if (k >= 0) add(words, pathWords([...commands[k].args, ...commands[k].heredocs].join(' '))); } while (k >= 0 && commands[k].piped);
   }
   return words;
 }

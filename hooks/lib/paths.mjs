@@ -55,9 +55,10 @@ export function pathWords(command) {
   const words = [];
   let t = String(command).replace(/\\ /g, '\u0000');
   t = t.replace(/"([^"]*)"|'([^']*)'/g, (_, a, b) => { words.push(a !== undefined ? a : b); return ' '; });
-  words.push(...t.split(/[\s;|&<>()`=,]+/));
+  // One at a time: a command can hold more words than a single call takes as arguments.
+  for (const w of t.split(/[\s;|&<>()`=,]+/)) words.push(w);
   // Paths inside code handed to an interpreter (node -e "fs.writeFileSync('x')") sit inside quotes
   // inside quotes, so the whole command is also split on every quote and bracket.
-  words.push(...String(command).split(/[\s;|&<>()`=,'"[\]{}]+/));
+  for (const w of String(command).split(/[\s;|&<>()`=,'"[\]{}]+/)) words.push(w);
   return [...new Set(words.map((w) => w.replace(/\u0000/g, ' ').trim()).filter(Boolean))];
 }

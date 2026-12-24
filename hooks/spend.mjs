@@ -201,7 +201,7 @@ function followInline(c, dirs, run, depth) {
   const flag = c.args.findIndex((a) => (py ? /^-[a-zA-Z]*c$/ : /^(?:-e|-p|-pe|--eval|--print)$/).test(a));
   const texts = flag >= 0 ? [c.args[flag + 1] ?? ''] : [];
   // With a script named, what comes in on standard input is that script's data.
-  if (c.args.every((a) => a.startsWith('-'))) texts.push(...c.heredocs, ...c.redirects.filter((r) => r.op === '<<<' && r.target).map((r) => r.target.text));
+  if (c.args.every((a) => a.startsWith('-'))) for (const t of [...c.heredocs, ...c.redirects.filter((r) => r.op === '<<<' && r.target).map((r) => r.target.text)]) texts.push(t);
   for (const text of texts) {
     run.code.push({ text, py });
     for (const d of dirs) followImports(text, path.join(d, py ? 'inline.py' : 'inline.mjs'), dirs, run, depth + 1);

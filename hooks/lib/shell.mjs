@@ -274,12 +274,14 @@ export function commandsIn(source, depth = 0) {
     const args = words.slice(at + 1);
     found.push({ name, path: words[at], args, redirects: c.redirects, heredocs, piped: c.piped });
     if (depth >= 5) continue;
+    // One at a time: a text can hold more commands than a single call takes as arguments.
+    const inner = (text) => { for (const x of commandsIn(text, depth + 1)) found.push(x); };
     const script = scriptArg(name, args);
-    if (script) found.push(...commandsIn(script.text, depth + 1));
-    else if (name === 'eval') found.push(...commandsIn(args.join(' '), depth + 1));
+    if (script) inner(script.text);
+    else if (name === 'eval') inner(args.join(' '));
     else if (SHELLS.has(name)) {
-      for (const h of heredocs) found.push(...commandsIn(h, depth + 1));
-      for (const r of c.redirects) if (r.op === '<<<' && r.target) found.push(...commandsIn(r.target.text, depth + 1));
+      for (const h of heredocs) inner(h);
+      for (const r of c.redirects) if (r.op === '<<<' && r.target) inner(r.target.text);
     }
   }
   return found;
