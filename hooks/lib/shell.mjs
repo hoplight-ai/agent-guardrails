@@ -2,7 +2,7 @@
 
 // One shell word, with quoted pieces inside it: core.x="a b", "my dir", plain.
 const WORD = String.raw`(?:[^\s"']|"[^"]*"|'[^']*')+`;
-const VALUED = 'git-dir|work-tree|namespace|super-prefix|exec-path|config-env';
+const VALUED = 'git-dir|work-tree|namespace|super-prefix|exec-path|config-env|attr-source|shallow-file';
 
 /**
  * git and its own options before the subcommand: -C <dir>, -c <key=value> (quoted or not), -p, -P,
@@ -273,7 +273,7 @@ export function commandsIn(source, depth = 0) {
 
 // ── Messages ────────────────────────────────────────────────────────────────────────────────────
 
-const GIT_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--exec-path', '--config-env']);
+const GIT_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--exec-path', '--config-env', '--attr-source', '--shallow-file']);
 const MESSAGE_VERB = new Set(['commit', 'tag', 'notes', 'merge', 'revert']);
 const GH_GROUP = new Set(['pr', 'issue', 'release', 'repo', 'gist']);
 const LONG_MESSAGE = /^--(?:message|title|body|notes)$/;
