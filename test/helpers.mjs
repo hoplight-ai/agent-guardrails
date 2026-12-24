@@ -47,7 +47,10 @@ export function run(name, input, env = {}, args = []) {
       CLAUDE_PROJECT_DIR: TMP,
       ...env,
     },
+    timeout: 60000,
   });
+  // A guard that never answers prints nothing, which would read as "passed".
+  if (r.error) throw new Error(`${name} did not finish: ${r.error.message}`);
   let out = null;
   try { out = r.stdout.trim() ? JSON.parse(r.stdout) : null; } catch { out = { raw: r.stdout }; }
   return { status: r.status, out, stdout: r.stdout, stderr: r.stderr };
@@ -79,7 +82,7 @@ export function suite(label) {
     done() {
       console.log(`${label}: ${pass} passed, ${fail} failed`);
       try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* temp cleanup is best effort */ }
-      process.exit(fail ? 1 : 0);
+      process.exitCode = fail ? 1 : 0; // not process.exit(): Node 24 can freeze inside it
     },
   };
 }

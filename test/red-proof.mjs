@@ -26,4 +26,4 @@ const suites = [...r.stdout.matchAll(/^([\w-]+): (\d+) passed, (\d+) failed$/gm)
 const green = suites.filter((m) => m[3] === '0').map((m) => m[1]);
 const failed = suites.reduce((n, m) => n + Number(m[3]), 0);
 console.log(`red proof: ${suites.length - green.length} of ${suites.length} suites go red with their guard muted (${failed} assertions fail)`);
-if (green.length || !suites.length) { console.log(`STILL GREEN WITH THE GUARD MUTED: ${green.join(', ') || 'no suites ran'}`); process.exit(1); }
+if (green.length || !suites.length) { console.log(`STILL GREEN WITH THE GUARD MUTED: ${green.join(', ') || 'no suites ran'}`); process.exitCode = 1; }
