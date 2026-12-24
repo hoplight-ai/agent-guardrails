@@ -109,4 +109,17 @@ const began = Date.now();
 for (const r of ['“', '- a ', 'fix? ', 'Want me to fix it?\n', 'clean ', 'rows ', 'turn ', '- the 404\nsay go\n', '* ', 'clean up ']) run('repair-ask', stop(r.repeat(100000 / r.length)));
 t.ok('100 KB replies are read quickly', Date.now() - began < 5000);
 t.ok('a second pass is never sent back', passed(run('repair-ask', stop(SENT_BACK[0], { stop_hook_active: true }))));
+
+// A question about a fix already made asks for a fact; there is nothing left to approve.
+for (const reply of [
+  'I fixed the broken footer link and the tests pass. Does the fix work for you?',
+  'I fixed the broken footer link and the tests pass. Does that fix it?',
+  'The footer link was broken, so I repaired it. Did the fix help?',
+  'The footer link was broken, so I repaired it. Did that fix the problem?',
+  'The broken footer link is repaired. Has the fix reached you yet?',
+  'The broken footer link is repaired. Was that the right fix?',
+]) t.ok(`a question about a fix already made is left standing: ${reply.slice(-32)}`, passed(run('repair-ask', stop(reply))));
+for (const reply of ['The footer link is broken. Ok to fix it?', 'The footer link is broken. Fix it now?', 'The footer link is broken. May I fix it?', 'The footer link is broken. Is it ok to apply the fix?']) {
+  t.ok(`an ask to make the fix is still sent back: ${reply.slice(-24)}`, blocked(run('repair-ask', stop(reply))));
+}
 t.done();
