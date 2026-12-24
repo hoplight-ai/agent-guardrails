@@ -21,6 +21,7 @@ export function globRe(glob, flags = '') {
     else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   }
   const made = new RegExp(`^${re}$`, flags);
+  if (compiled.size >= 2000) compiled.clear(); // one command can name any number of patterns
   compiled.set(key, made);
   return made;
 }

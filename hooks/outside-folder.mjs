@@ -18,7 +18,9 @@
 // default macOS disk does.
 //
 // WHAT IT DOES NOT SEE: a `cd` followed later by a relative path, or a script that reaches a folder
-// on its own. It judges what the agent types. It does not see a shell search that starts above the
+// on its own. A relative path is always read from the folder the command started in, so after a `cd`
+// a `..` that stays inside the project can be refused (`cd build && cmake ..` in a project that sits
+// directly under the home folder). It judges what the agent types. It does not see a shell search that starts above the
 // home folder (`find /Users`, `find /`), a wildcard in place of the user name, `~name`, or a folder
 // glued to a short flag (`tar -C/path`). It does not see a lone ~ inside a longer quoted text that is
 // not handed to a shell by name (`watch "ls ~"`), or in a here-document unless a command such as ls,
@@ -37,7 +39,8 @@ const PERSONAL = ['downloads', 'desktop', 'documents', 'pictures', 'movies', 'mu
 const HOME_HIT = 'the home folder';
 
 function expand(word, home, cwd) {
-  let w = word.replace(/^file:\/\/(?:localhost)?(?=\/)/i, '');
+  // curl and others read `@/path` as the file at /path.
+  let w = word.replace(/^file:\/\/(?:localhost)?(?=\/)/i, '').replace(/^@(?=\/|\$\{?HOME\b)/, '');
   if (/^[a-z][\w+.-]*:\/\//i.test(w)) return null;
   if (w === '~' || w.startsWith('~/')) w = home + w.slice(1);
   else if (/^\$\{?HOME\}?(\/|$)/.test(w)) w = w.replace(/^\$\{?HOME\}?/, home);
@@ -92,7 +95,8 @@ function named(p, paths, messages) {
 function plain(command, home) {
   const user = `${path.posix.dirname(home)}/`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return stripMessages(command)
-    .replace(new RegExp(`${user}(?:\\$USER\\b|\\$\\{USER\\}|\\$\\(whoami\\)|\`whoami\`)`, 'gi'), () => home)
+    .replace(/\$\{(HOME|PWD)\}(?!\w)/g, (_, v) => `$${v}`)
+    .replace(new RegExp(`${user}"?(?:\\$USER\\b|\\$\\{USER\\}|\\$\\(whoami\\)|\`whoami\`)"?`, 'gi'), () => home)
     .replace(/"(\$\{?PWD\}?)"(?=\/)/g, '$1')
     .replace(/\s=~\s/g, ' ');
 }
@@ -142,9 +146,9 @@ export function verdict(input, typed, cfg, home = os.homedir()) {
     paths = [expand(root, home, cwd)];
     // Glob takes its folder in the pattern as often as in `path`. Grep's pattern is text to look for.
     if (tool === 'Glob') paths.push(expand(String(ti.pattern ?? '').trim(), home, paths[0] ?? path.posix.resolve(cwd, root)));
-    // A search of the folder that holds the home folder reads the home folder too.
-    const above = path.posix.dirname(home).toLowerCase();
-    if (above !== '/' && paths.some((p) => p && p.split(/\/[^/]*[*?[{]/)[0].replace(/\/+$/, '').toLowerCase() === above)) return refusal(HOME_HIT);
+    // A search of a folder that holds the home folder, at any depth, reads the home folder too.
+    const top = home.replace(/\/+$/, '');
+    if (paths.some((p) => { const from = p && p.split(/\/[^/]*[*?[{]/)[0].replace(/\/+$/, ''); return p && from.toLowerCase() !== top.toLowerCase() && under(top, from || '/'); })) return refusal(HOME_HIT);
   } else return null;
   const hits = paths.map((p) => [p, judge(p, opts)]).filter(([, hit]) => hit);
   if (!hits.length) return null;

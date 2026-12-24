@@ -69,7 +69,12 @@ export function parseShell(source) {
     i += skip;
     if (depth >= MAX_DEPTH) { w.text += src.slice(s, i); return; }
     depth += 1;
+    // The shell cuts a backtick pair out before it reads what is inside, so a comment or an open
+    // bracket inside it ends at the closing backtick.
+    const outer = end;
+    if (close === '`') { let k = i; while (k < end && src[k] !== '`') k += src[k] === '\\' ? 2 : 1; end = Math.min(k, end); }
     list(close, false);
+    if (close === '`') { i = Math.min(i, end); end = outer; }
     depth -= 1;
     i = Math.min(i + 1, end);
     w.subs.push({ start: s, end: i, from, to: out.length, tick: close === '`' });
@@ -259,7 +264,9 @@ export function programAt(words) {
   let i = 0;
   while (i < words.length) {
     const w = words[i];
-    if (RESERVED.has(w) || ASSIGNMENT.test(w)) { i += 1; continue; }
+    // `function NAME { … }` names a function; `time -p` is still the word `time`.
+    if (w === 'function') { i += 2; continue; }
+    if (RESERVED.has(w) || ASSIGNMENT.test(w)) { i += 1; if (w === 'time') while (/^-(p|-)$/.test(words[i] ?? '')) i += 1; continue; }
     const valued = Object.hasOwn(WRAPPERS, base(w)) ? WRAPPERS[base(w)] : null;
     if (valued === null) return i;
     const wrapper = base(w);
