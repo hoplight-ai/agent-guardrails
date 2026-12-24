@@ -78,6 +78,71 @@ t.ok('allows a SELECT', passed(run('irreversible', sql('select * from accounts')
 t.ok('a DROP inside a comment is not a DROP', passed(run('irreversible', sql('-- drop table accounts\nselect 1'), cfg)));
 t.ok('refuses any migration', denied(run('irreversible', { tool_name: 'mcp__db__apply_migration', tool_input: { query: 'create table x (id int)' }, transcript_path: none }, cfg)));
 
+// Other spellings of the same acts, and harmless neighbours, by group.
+const COMMANDS = {
+  'a flag ended by punctuation': [denied, [
+    'git push -f; echo done', '(git push -f)', 'git push -f&& echo ok', 'bash -c "git push -f"', 'bash -c "git clean -fd"', "bash -c 'git checkout .'", 'git checkout .; ls',
+  ]],
+  'a command split over lines': [denied, ['git reset \\\n --hard HEAD~1', 'rm \\\n -rf src', 'gh repo \\\n delete o/r']],
+  'quotes or a backslash around a word': [denied, [
+    'git push origin "+main"', 'git push origin ":old"', 'git push "--force"', 'git checkout "."', '"git" push --force', '\\rm -rf src', 'git push -o "a|b" --force', 'rm -rf dist ">x"',
+  ]],
+  'another form of a git act': [denied, [
+    'git push --mirror backup', 'git clean --force -d', 'git clean -n && git clean -fd', 'git -P push --force', 'git -p branch -D old', 'git checkout ./', 'git checkout ./src/app.js', 'git checkout :/',
+    'git checkout HEAD src/app.js', 'git checkout HEAD~2 src/app.js',
+  ]],
+  'options or a version inside a hosted command': [denied, [
+    'npx supabase@latest db reset', 'supabase --debug db reset', 'supabase --workdir ./x db reset', 'supabase --experimental branches delete x', 'npx vercel@latest rm app', 'vercel --scope team rm app',
+    'vercel --token $T remove app', 'vercel projects rm app', 'vercel project remove app', 'gh release -R o/r delete v1', 'gh -R o/r release delete v1',
+  ]],
+  'SQL beside long flags or a second statement': [denied, [
+    'psql --dbname=app -c "DROP TABLE users"', 'psql --command="DROP TABLE users"', 'mysql --user=root app -e "DROP TABLE users"', 'psql "$DB" --quiet -c "DROP TABLE users"',
+    'psql --quiet "$DB" <<< "DROP TABLE users"', "psql \"$DB\" -c \"SELECT '--'; DROP TABLE users\"", 'psql "$DB" -c "SELECT 1 FROM a WHERE id=1" -c "DELETE FROM users"',
+    'psql "$DB" -c "DELETE FROM users" | grep -v where', 'docker exec db psql -c "SELECT \'--\'; DROP TABLE users"', 'psql "$DB" <<\'EOF\'\nSELECT \'--\'; DROP TABLE users;\nEOF',
+  ]],
+  'a delete that starts at build output': [denied, [
+    'rm -rf dist 2>/dev/null src', 'rm -rf dist & rm -rf src', 'rm -rf dist/../src', 'rm -rf dist /*', 'rm -rf node_modules/$X', 'git rm -r --cached a & rm -rf src', 'git rm --cached "$(rm -rf src)"', 'git rm -r src',
+  ]],
+  'a message with a command after it': [denied, [
+    'git commit -am "x; y" && git push --force', 'echo "usage: git commit -m"; git push --force; echo "x"', 'git commit -m "$(cat <<EOF\n$(rm -rf src)\nEOF\n)"',
+    'git commit -m "$(cat <<\'EOF\'\nx\nEOF\nrm -rf src\ncat <<\'EOF\'\ny\nEOF\n)"',
+  ]],
+  'words about a command in a message': [passed, [
+    'git commit -am "explain why git push --force was wrong"', 'git commit -m "fix: docs; git push --force is gone"', 'git commit -m "docs: warn\n\nNever run git push --force on main."',
+    'git commit -m "$(cat <<\'EOF\'\ndocs: warn\n\nNever run git push --force.\nEOF\n)"', 'gh pr create --title "docs" --body "$(cat <<\'EOF\'\n- Refuses rm -rf src\nEOF\n)"',
+    'git commit -F - <<\'EOF\'\nnever git push --force\nEOF',
+  ]],
+  'a delete of build output': [passed, [
+    'rm -rf dist 2>/dev/null', 'rm -rf dist 2>/dev/null || true', 'rm -rf node_modules > /dev/null 2>&1', 'rm -rf dist &', 'rm -rf dist/*', 'rm -rf ./dist/assets', 'rm -rf node_modules/.vite',
+    'rm -rf .next/cache', 'rm -rf packages/*/dist', 'rm -rf dist \\\n  build', 'git rm -r --cached .idea',
+  ]],
+  'a harmless neighbour': [passed, [
+    'git clean -nfd', 'git clean --dry-run -f', 'git clone --mirror url', 'git checkout -b x HEAD', 'git checkout HEAD~1', 'git checkout HEAD 2>&1', 'vercel env rm KEY', 'vercel --yes env rm KEY',
+    'gh api -X DELETE repos/o/r/issues/comments/1', 'git push origin feature; tar -xf a.tar', 'psql --dbname=app -c "DELETE FROM users WHERE id=1"', 'mysql -e "SELECT TRUNCATE(price, 2) FROM p"',
+  ]],
+};
+for (const [what, [check, list]] of Object.entries(COMMANDS)) for (const c of list) t.ok(`${what} ${check === denied ? 'is refused' : 'passes'}: ${JSON.stringify(c)}`, check(run('irreversible', bash(c, none), cfg)));
+
+const QUERIES = {
+  'another kind of object': [denied, [
+    'DROP ROLE app', 'DROP USER x', 'DROP SEQUENCE s', 'DROP EXTENSION pgcrypto', 'DROP FOREIGN TABLE f', 'DROP OWNED BY x', 'DROP TEMPORARY TABLE x', 'DROP UNIQUE INDEX i', 'ALTER TYPE m RENAME TO n',
+    'ALTER ROLE x SUPERUSER', 'ALTER POLICY p ON t USING (true)', 'ALTER DATABASE a SET x=1',
+  ]],
+  'a row change with no WHERE of its own': [denied, [
+    'UPDATE ONLY users SET a=1', 'UPDATE users u SET a=1', 'UPDATE users AS u SET a=1', 'UPDATE "my users" SET a=1', 'UPDATE `users` SET a=1', 'UPDATE users, b SET a=1',
+    'WITH old AS (SELECT id FROM a WHERE x=1) DELETE FROM users', 'UPDATE users SET a=(SELECT b FROM c WHERE c.id=1)', "UPDATE users SET note='where'",
+    "DELETE FROM a WHERE n='it\\'s'; DELETE FROM users",
+  ]],
+  'a comment mark inside a string': [denied, ["SELECT '--'; DROP TABLE users", "SELECT 'http://x -- y'; DELETE FROM users", "SELECT '/*'; DROP TABLE users; SELECT '*/'"]],
+  'SQL run from a string': [denied, ["SELECT exec_sql('DROP TABLE users')", "DO $$ BEGIN EXECUTE 'DROP TABLE users'; END $$"]],
+  'a harmless query': [passed, [
+    'INSERT INTO t(id,a) VALUES (1,2) ON CONFLICT (id) DO UPDATE SET a = excluded.a', 'CREATE TABLE b (a int REFERENCES t(id) ON UPDATE SET NULL)', "UPDATE t SET note=':)' WHERE id=1",
+    "UPDATE t SET note=';' WHERE id=1", 'WITH d AS (DELETE FROM u WHERE id=1 RETURNING *) SELECT * FROM d', 'SELECT TRUNCATE(price,2) FROM p', 'ALTER SESSION SET x=1',
+    '/* DROP TABLE a; */ select 1',
+  ]],
+};
+for (const [what, [check, list]] of Object.entries(QUERIES)) for (const q of list) t.ok(`${what} ${check === denied ? 'is refused' : 'passes'}: ${q}`, check(run('irreversible', sql(q), cfg)));
+
 // The unlock.
 const typedAlone = transcript([user('clear the old branch'), asst('That needs the phrase.'), user(PHRASE)]);
 t.ok('typed as a whole message, unlocks', passed(run('irreversible', bash('git branch -D old', typedAlone), cfg)));
