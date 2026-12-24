@@ -356,6 +356,13 @@ export function stripMessages(cmd) {
   const ranges = [];
   messageRanges(src, 0, 0, ranges);
   let text = src;
-  for (const [s, e, by] of ranges.sort((a, b) => b[0] - a[0])) text = text.slice(0, s) + by + text.slice(e);
+  // Last range first, so the offsets before it still hold. One here-document can be named twice
+  // (`-F - -F -`): a range that reaches into text already replaced is skipped, or it would eat what follows.
+  let done = src.length;
+  for (const [s, e, by] of ranges.sort((a, b) => b[0] - a[0] || b[1] - a[1])) {
+    if (e > done) continue;
+    text = text.slice(0, s) + by + text.slice(e);
+    done = s;
+  }
   return text;
 }
