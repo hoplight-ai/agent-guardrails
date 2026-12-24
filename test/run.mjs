@@ -27,4 +27,4 @@ const untested = guards.filter((g) => !tests.includes(`${g}.test.mjs`));
 if (untested.length) { console.log(`UNTESTED GUARDS: ${untested.join(', ')}`); fail += untested.length; }
 
 console.log(`\n${guards.length} guards, ${tests.length} test files, ${pass} assertions passed, ${fail} failed`);
-process.exitCode = fail || red ? 1 : 0;
+process.exit(fail || red ? 1 : 0);

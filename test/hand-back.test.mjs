@@ -1,8 +1,7 @@
 import { suite, run, passed, reasonOf } from './helpers.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { TMP, ROOT } from './helpers.mjs';
+import { TMP } from './helpers.mjs';
 
 const t = suite('hand-back');
 const dir = path.join(TMP, 'state');
@@ -49,16 +48,4 @@ if (uid !== undefined) {
   t.ok('notes behind a link are not read', passed(fromTemp('link', (s, tmp) => { fs.renameSync(s, path.join(tmp, 'real')); fs.symlinkSync(path.join(tmp, 'real'), s); })));
   if (uid === 0) t.ok('notes in a folder another user made are not read', passed(fromTemp('foreign', (s) => fs.chownSync(s, 65534, 65534))));
 }
-// Node 24 can freeze for good inside process.exit(), and a frozen guard stalls the session, so every
-// guard ends by running out of work instead.
-{
-  const spy = path.join(TMP, 'spy.mjs');
-  fs.writeFileSync(spy, "const { exit } = process; process.exit = (c) => { process.stderr.write('FORCED EXIT'); exit(c); };\n");
-  const NODE_OPTIONS = `--import=${pathToFileURL(spy).href}`;
-  for (const f of fs.readdirSync(path.join(ROOT, 'hooks')).filter((n) => n.endsWith('.mjs'))) {
-    const r = run(f.replace(/\.mjs$/, ''), {}, { NODE_OPTIONS });
-    t.ok(`${f} ends without forcing an exit`, r.status === 0 && r.stderr === '');
-  }
-}
-
 t.done();

@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { suite, run, transcript, user, asst, denied, passed, withConfig, TMP, ROOT } from './helpers.mjs';
+import { suite, run, transcript, user, asst, denied, passed, withConfig, TMP, ROOT, runFile } from './helpers.mjs';
 
 const t = suite('rulebook-lock');
 const PHRASE = 'RULEBOOK EDIT';
@@ -84,9 +83,7 @@ fs.symlinkSync('CLAUDE.md', path.join(proj, 'AGENTS.md'));
 fs.symlinkSync('../.claude', path.join(proj, 'docs/cfg'));
 fs.symlinkSync(proj, p('link'));
 function ask(tool_name, tool_input, { at = proj, cwd = at, config = {} } = {}) {
-  const r = spawnSync(process.execPath, [path.join(HOOK, 'rulebook-lock.mjs')], {
-    input: JSON.stringify({ tool_name, tool_input, transcript_path: none, cwd }),
-    encoding: 'utf8',
+  const r = runFile([path.join(HOOK, 'rulebook-lock.mjs')], { tool_name, tool_input, transcript_path: none, cwd }, {
     env: { ...process.env, HOME: '/Users/sample', CLAUDE_PROJECT_DIR: at, GUARDRAILS_LOG: p('log.jsonl'), GUARDRAILS_CONFIG: withConfig(config).GUARDRAILS_CONFIG },
   });
   return { status: r.status, out: r.stdout.trim() ? JSON.parse(r.stdout) : null };

@@ -280,5 +280,5 @@ export function runGuard(metaUrl, main) {
   try { entry = fs.realpathSync(fileURLToPath(metaUrl)) === fs.realpathSync(process.argv[1] || ''); } catch { entry = false; }
   if (!entry) return;
   try { main(); } catch { /* fail open unless the guard chose otherwise inside main */ }
-  // No process.exit(): Node 24 can freeze for good inside it. With nothing left to do, the process ends.
+  process.exit(0);
 }

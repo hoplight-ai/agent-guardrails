@@ -32,13 +32,26 @@ export function transcript(recs, { helper = false } = {}) {
 }
 
 /**
+ * Run a script with `input` on its standard input. The input goes through a file, not spawnSync's
+ * `input`: on macOS, Node 24 sometimes never delivers a large one, and the script waits for ever.
+ */
+export function runFile(argv, input, options) {
+  const file = path.join(TMP, 'stdin');
+  fs.writeFileSync(file, typeof input === 'string' ? input : JSON.stringify(input));
+  const fd = fs.openSync(file, 'r');
+  const r = spawnSync(process.execPath, argv, { ...options, encoding: 'utf8', timeout: 60000, stdio: [fd, 'pipe', 'pipe'] });
+  fs.closeSync(fd);
+  // A guard that never answers prints nothing, which would read as "passed".
+  if (r.error) throw new Error(`${argv[0]} did not finish: ${r.error.message}`);
+  return r;
+}
+
+/**
  * Run hooks/<name>.mjs with `input` on stdin. Returns { status, out, stdout, stderr }, where `out`
  * is the parsed JSON answer or null when the guard said nothing (a pass).
  */
 export function run(name, input, env = {}, args = []) {
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'hooks', `${name}.mjs`), ...args], {
-    input: typeof input === 'string' ? input : JSON.stringify(input),
-    encoding: 'utf8',
+  const r = runFile([path.join(ROOT, 'hooks', `${name}.mjs`), ...args], input, {
     env: {
       ...process.env,
       GUARDRAILS_LOG: path.join(TMP, 'log.jsonl'),
@@ -47,10 +60,7 @@ export function run(name, input, env = {}, args = []) {
       CLAUDE_PROJECT_DIR: TMP,
       ...env,
     },
-    timeout: 60000,
   });
-  // A guard that never answers prints nothing, which would read as "passed".
-  if (r.error) throw new Error(`${name} did not finish: ${r.error.message}`);
   let out = null;
   try { out = r.stdout.trim() ? JSON.parse(r.stdout) : null; } catch { out = { raw: r.stdout }; }
   return { status: r.status, out, stdout: r.stdout, stderr: r.stderr };
@@ -82,7 +92,7 @@ export function suite(label) {
     done() {
       console.log(`${label}: ${pass} passed, ${fail} failed`);
       try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* temp cleanup is best effort */ }
-      process.exitCode = fail ? 1 : 0; // not process.exit(): Node 24 can freeze inside it
+      process.exit(fail ? 1 : 0);
     },
   };
 }

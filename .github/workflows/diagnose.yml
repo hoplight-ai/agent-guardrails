@@ -12,10 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: pipe-guard-24, node: 24, args: 'pipe hooks/readonly-agent.mjs' }
-          - { name: pipe-trivial-24, node: 24, args: 'pipe trivial' }
-          - { name: file-guard-24, node: 24, args: 'file hooks/readonly-agent.mjs' }
-          - { name: pipe-trivial-22, node: 22, args: 'pipe trivial' }
+          - { name: helper-a, node: 24, args: '' }
+          - { name: helper-b, node: 24, args: '' }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
