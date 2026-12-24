@@ -2,29 +2,341 @@
 
 // One shell word, with quoted pieces inside it: core.x="a b", "my dir", plain.
 const WORD = String.raw`(?:[^\s"']|"[^"]*"|'[^']*')+`;
+const VALUED = 'git-dir|work-tree|namespace|super-prefix|exec-path|config-env';
 
 /**
- * git and its own options before the subcommand: -C <dir>, -c <key=value> (quoted or not), long
- * options written --opt=value, and the long options that take their value as the next word.
+ * git and its own options before the subcommand: -C <dir>, -c <key=value> (quoted or not), -p, -P,
+ * long options written --opt=value, and the long options that take their value as the next word.
  */
-export const GIT = String.raw`\bgit(?:\s+(?:-[Cc]\s+${WORD}|--(?:git-dir|work-tree|namespace|super-prefix|exec-path|config-env)\s+${WORD}|--[\w-]+(?:=${WORD})?))*\s+`;
+export const GIT = String.raw`\bgit(?:\s+(?:-[Cc]\s+${WORD}|-[pP]|--(?:${VALUED})\s+${WORD}|--(?!(?:${VALUED})\s)[\w-]+(?:=${WORD})?))*\s+`;
 
 /** A regular expression for git, its options, then `rest`. */
 export const gitRe = (rest, flags = '') => new RegExp(GIT + rest, flags);
 
-/** A short flag alone or inside a cluster: -f, -fu, -uf. */
-export const short = (letter) => String.raw`\s-(?!-)[a-zA-Z]*${letter}[a-zA-Z]*(?=\s|$)`;
+/** Where a word can end: a space, the end, or the character that closes the command around it. */
+export const END = String.raw`(?=[\s;&|)"'${'`'}]|$)`;
 
-const MESSAGE_CMD = new RegExp(String.raw`(?:${GIT}(?:commit|tag|notes|merge|revert)\b|\bgh\s+(?:pr|issue|release|repo|gist)\b)[^\n;&|]*`, 'g');
-const MESSAGE_ARG = /(\s(?:-m|--message|-t|--title|-b|--body|--notes)(?:=|\s+))("(?:[^"\\]|\\.)*"|'[^']*')/g;
+/** A short flag alone or inside a cluster: -f, -fu, -uf. */
+export const short = (letter) => String.raw`\s-(?!-)[a-zA-Z]*${letter}[a-zA-Z]*${END}`;
+
+/** A backslash at the end of a line joins it to the next, before the shell reads any word. */
+export const joinLines = (cmd) => String(cmd).replace(/\\\r?\n/g, '');
+
+// ── Reading a command the way the shell splits it ───────────────────────────────────────────────
+
+const MAX_DEPTH = 40;
+const REDIRECT = /&>>|&>|<<<|<<-|<<|<>|<&|>>|>\||>&|<|>/y;
+
+/**
+ * Every simple command in a shell text, including those inside ( ), $( ), backticks and <( ), in the
+ * order they close. Each is { words, redirects, heredocs, piped }:
+ *   words      { text (quotes removed), start, end (offsets in the source), quoted, live, subs };
+ *              `live` means the shell expands something inside it that a reader cannot see through;
+ *   redirects  { op, fd, target (a word or null) };
+ *   heredocs   { quoted, start, end } of each here-document body;
+ *   piped      its standard input is another command's output.
+ * This reads words, not grammar: `if`, `do` and `{` are words of the command they stand before.
+ */
+export function parseShell(source) {
+  const src = String(source ?? '');
+  const out = [];
+  let i = 0;
+  let end = src.length;
+  let depth = 0;
+
+  // $( ), <( ) or a backtick pair, starting `skip` characters in; its commands go to `out`.
+  function substitution(w, skip, close) {
+    const s = i;
+    const from = out.length;
+    w.live = true;
+    i += skip;
+    if (depth >= MAX_DEPTH) { w.text += src.slice(s, i); return; }
+    depth += 1;
+    list(close, false);
+    depth -= 1;
+    i = Math.min(i + 1, end);
+    w.subs.push({ start: s, end: i, from, to: out.length });
+    w.text += src.slice(s, i);
+  }
+
+  function dollar(w) {
+    if (src.startsWith('$((', i)) {
+      const k = src.indexOf('))', i + 3);
+      if (k >= 0 && k < end) { w.live = true; w.text += src.slice(i, k + 2); i = k + 2; return; }
+    }
+    if (src[i + 1] === '(') { substitution(w, 2, ')'); return; }
+    if (src[i + 1] === '{') w.live = true;
+    w.text += '$';
+    i += 1;
+  }
+
+  function doubleQuoted(w) {
+    w.quoted = true;
+    i += 1;
+    while (i < end && src[i] !== '"') {
+      const c = src[i];
+      if (c === '\\' && i + 1 < end) {
+        const nx = src[i + 1];
+        if (nx !== '\n') w.text += '"\\$`'.includes(nx) ? nx : c + nx;
+        i += 2;
+      } else if (c === '$') dollar(w);
+      else if (c === '`') substitution(w, 1, '`');
+      else { w.text += c; i += 1; }
+    }
+    i += 1;
+  }
+
+  function hereBodies(docs) {
+    for (const d of docs.splice(0)) {
+      const start = i;
+      let stop = end;
+      let after = end;
+      for (let at = i; at < end;) {
+        let nl = src.indexOf('\n', at);
+        if (nl < 0 || nl > end) nl = end;
+        const line = src.slice(at, nl);
+        if ((d.dash ? line.replace(/^\t+/, '') : line) === d.delim) { stop = at; after = Math.min(nl + 1, end); break; }
+        at = nl + 1;
+      }
+      d.cmd.heredocs.push({ quoted: d.quoted, start, end: stop });
+      if (!d.quoted) {
+        // The shell runs what $( ) and backticks hold inside an unquoted here-document.
+        const outer = end;
+        end = stop;
+        const w = { text: '', subs: [], live: false };
+        while (i < end) {
+          if (src[i] === '\\') i += 2;
+          else if (src[i] === '$') dollar(w);
+          else if (src[i] === '`') substitution(w, 1, '`');
+          else i += 1;
+        }
+        end = outer;
+      }
+      i = after;
+    }
+  }
+
+  function list(close, pipedIn) {
+    const docs = [];
+    let cmd = null;
+    let w = null;
+    let redirect = null;
+    let piped = pipedIn;
+    const command = () => (cmd ??= { words: [], redirects: [], heredocs: [], piped });
+    const word = () => (w ??= { text: '', start: i, end: i, quoted: false, live: false, subs: [] });
+    const endWord = () => {
+      if (!w) return;
+      w.end = Math.min(i, end);
+      if (redirect) {
+        redirect.target = w;
+        if (redirect.op === '<<' || redirect.op === '<<-') docs.push({ cmd: command(), delim: w.text, quoted: w.quoted, dash: redirect.op === '<<-' });
+        redirect = null;
+      } else command().words.push(w);
+      w = null;
+    };
+    const endCommand = (nextPiped) => {
+      endWord();
+      if (cmd) out.push(cmd);
+      cmd = null;
+      redirect = null;
+      piped = nextPiped;
+    };
+    while (i < end) {
+      const c = src[i];
+      if (c === close) { endCommand(false); return; }
+      if (c === '\\') {
+        if (src[i + 1] === '\n') { i += 2; continue; }
+        if (src[i + 1] === '\r' && src[i + 2] === '\n') { i += 3; continue; }
+        const x = word();
+        x.quoted = true;
+        x.text += src[i + 1] ?? '';
+        i += 2;
+      } else if (c === "'") {
+        const x = word();
+        x.quoted = true;
+        let k = src.indexOf("'", i + 1);
+        if (k < 0 || k > end) k = end;
+        x.text += src.slice(i + 1, k);
+        i = k + 1;
+      } else if (c === '"') doubleQuoted(word());
+      else if (c === '$') {
+        // $'…' and $"…" are quotes with a dollar in front.
+        if (src[i + 1] === "'") {
+          const x = word();
+          x.quoted = true;
+          for (i += 2; i < end && src[i] !== "'"; i += 1) { if (src[i] === '\\') i += 1; x.text += src[i] ?? ''; }
+          i += 1;
+        } else if (src[i + 1] === '"') { word(); i += 1; doubleQuoted(w); } else dollar(word());
+      } else if (c === '`') substitution(word(), 1, '`');
+      else if (c === '#' && !w) { const k = src.indexOf('\n', i); i = k < 0 || k > end ? end : k; } else if (c === '\n') { endCommand(false); i += 1; if (docs.length) hereBodies(docs); } else if (c === ' ' || c === '\t' || c === '\r') { endWord(); i += 1; } else if ((c === '<' || c === '>') && src[i + 1] === '(') substitution(word(), 2, ')');
+      else if (c === '<' || c === '>' || (c === '&' && src[i + 1] === '>')) {
+        let fd = null;
+        if (w && !w.quoted && /^\d+$/.test(w.text)) { fd = w.text; w = null; } else endWord();
+        REDIRECT.lastIndex = i;
+        const op = REDIRECT.exec(src)[0];
+        redirect = { op, fd, target: null };
+        command().redirects.push(redirect);
+        i += op.length;
+      } else if (c === ';' || c === '&' || c === '|') {
+        const two = src[i + 1] === c || (c === '|' && src[i + 1] === '&');
+        endCommand(c === '|' && src[i + 1] !== '|');
+        i += two ? 2 : 1;
+      } else if (c === '(') {
+        const into = piped;
+        endCommand(false);
+        i += 1;
+        if (depth < MAX_DEPTH) { depth += 1; list(')', into); depth -= 1; i += 1; }
+      } else if (c === ')') { endCommand(false); i += 1; } else { word().text += c; i += 1; }
+    }
+    endCommand(false);
+  }
+
+  while (i < end) list(null, false);
+  return out;
+}
+
+const RESERVED = new Set(['!', '{', '}', 'if', 'then', 'elif', 'else', 'do', 'while', 'until', 'time']);
+const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
+// Commands that run the command written after them, and their short options that take a value.
+const WRAPPERS = {
+  sudo: 'CDghpRrTtu', doas: 'Cu', env: 'CSu', command: '', builtin: '', exec: 'a', nohup: '', setsid: '', nice: 'n', ionice: 'cnp',
+  timeout: 'ks', stdbuf: 'eio', xargs: 'adEILnPs',
+};
+const LONG_VALUE = /^--(?:user|group|host|chdir|unset|adjustment|kill-after|signal|max-args|max-procs|max-lines|max-chars|arg-file|delimiter|input|output|error|class|classdata)$/;
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+const base = (w) => w.slice(w.lastIndexOf('/') + 1);
+
+/** The position in `words` (strings) of the program that really runs, past `sudo`, `env X=1`, `do` and the like; -1 when none. */
+export function programAt(words) {
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i];
+    if (RESERVED.has(w) || ASSIGNMENT.test(w)) { i += 1; continue; }
+    const valued = Object.hasOwn(WRAPPERS, base(w)) ? WRAPPERS[base(w)] : null;
+    if (valued === null) return i;
+    const wrapper = base(w);
+    // `command -v x` asks where x is; it runs nothing.
+    if (wrapper === 'command' && /^-[vV]+$/.test(words[i + 1] ?? '')) return i;
+    i += 1;
+    while (i < words.length && /^-./.test(words[i])) {
+      const o = words[i];
+      i += 1;
+      if (o === '--') break;
+      if (o.startsWith('--') ? LONG_VALUE.test(o) : [...o.slice(1)].findIndex((ch) => valued.includes(ch)) === o.length - 2) i += 1;
+    }
+    if (wrapper === 'timeout') i += 1;
+  }
+  return -1;
+}
+
+/** The text a shell is handed to run (`bash -c TEXT`), as { index, text } of the word, or null. */
+function scriptArg(name, args) {
+  if (!SHELLS.has(name)) return null;
+  const c = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
+  if (c < 0) return null;
+  for (let k = c + 1; k < args.length; k += 1) if (!/^[-+]/.test(args[k])) return { index: k, text: args[k] };
+  return null;
+}
+
+/**
+ * Every command a text runs, looked up through wrappers and through the text handed to `sh -c`, `eval`
+ * and a shell reading a here-document. Each is { name, args, redirects, heredocs, piped } where
+ * `name` is the program without its folder and `heredocs` are the body texts.
+ */
+export function commandsIn(source, depth = 0) {
+  const src = String(source ?? '');
+  const found = [];
+  for (const c of parseShell(src)) {
+    const words = c.words.map((w) => w.text);
+    const at = programAt(words);
+    const heredocs = c.heredocs.map((h) => src.slice(h.start, h.end));
+    if (at < 0) { if (c.redirects.length) found.push({ name: '', args: [], redirects: c.redirects, heredocs, piped: c.piped }); continue; }
+    const name = base(words[at]);
+    const args = words.slice(at + 1);
+    found.push({ name, path: words[at], args, redirects: c.redirects, heredocs, piped: c.piped });
+    if (depth >= 5) continue;
+    const script = scriptArg(name, args);
+    if (script) found.push(...commandsIn(script.text, depth + 1));
+    else if (name === 'eval') found.push(...commandsIn(args.join(' '), depth + 1));
+    else if (SHELLS.has(name)) {
+      for (const h of heredocs) found.push(...commandsIn(h, depth + 1));
+      for (const r of c.redirects) if (r.op === '<<<' && r.target) found.push(...commandsIn(r.target.text, depth + 1));
+    }
+  }
+  return found;
+}
+
+// ── Messages ────────────────────────────────────────────────────────────────────────────────────
+
+const GIT_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--exec-path', '--config-env']);
+const MESSAGE_VERB = new Set(['commit', 'tag', 'notes', 'merge', 'revert']);
+const GH_GROUP = new Set(['pr', 'issue', 'release', 'repo', 'gist']);
+const LONG_MESSAGE = /^--(?:message|title|body|notes)$/;
+
+/** The position of git's subcommand in its arguments, past git's own options; -1 when there is none. */
+export function gitVerbAt(args) {
+  let i = 0;
+  while (i < args.length && args[i].startsWith('-')) i += GIT_VALUE.has(args[i]) ? 2 : 1;
+  return i < args.length ? i : -1;
+}
+
+/** Whether a word is only text: nothing expanded, or a quoted here-document handed to cat and nothing else. */
+function onlyText(w, commands) {
+  if (!w.live) return true;
+  if (w.subs.length !== 1 || /\$\{/.test(w.text.replace(/\$\([\s\S]*\)/, ''))) return false;
+  const inner = commands.slice(w.subs[0].from, w.subs[0].to);
+  const c = inner[0];
+  return inner.length === 1 && c.words.length === 1 && c.words[0].text === 'cat' && c.redirects.length === 1 && c.heredocs.length === 1 && c.heredocs[0].quoted;
+}
+
+function messageRanges(src, offset, depth, ranges) {
+  const commands = parseShell(src);
+  const blank = depth ? '_' : '""'; // inside a `-c "…"` text, a quote would close the outer one
+  for (const c of commands) {
+    const words = c.words.map((w) => w.text);
+    const at = programAt(words);
+    if (at < 0) continue;
+    const name = base(words[at]);
+    const args = words.slice(at + 1);
+    const script = depth < 5 && scriptArg(name, args);
+    if (script) {
+      // The inner text sits in the outer one letter for letter only when it is one plain quoted piece.
+      const w = c.words[at + 1 + script.index];
+      const raw = src.slice(w.start, w.end);
+      if (!w.live && raw.length === w.text.length + 2 && raw.slice(1, -1) === w.text) messageRanges(w.text, offset + w.start + 1, depth + 1, ranges);
+      continue;
+    }
+    let from = -1;
+    if (name === 'git') { const v = gitVerbAt(args); if (v >= 0 && MESSAGE_VERB.has(args[v])) from = v + 1; } else if (name === 'gh' && GH_GROUP.has(args[0])) from = 1;
+    if (from < 0) continue;
+    const isShort = name === 'git' ? /^-[aenqsv]*m$/ : /^-[mtb]$/;
+    for (let k = at + 1 + from; k < c.words.length; k += 1) {
+      const w = c.words[k];
+      const long = /^(--(?:message|title|body|notes))=/.exec(w.text);
+      const joined = name === 'git' ? /^(-[aenqsv]*m)./.exec(w.text) : null;
+      const next = c.words[k + 1];
+      if ((LONG_MESSAGE.test(w.text) || isShort.test(w.text)) && next) {
+        k += 1;
+        if (onlyText(next, commands)) ranges.push([offset + next.start, offset + next.end, blank]);
+      } else if ((long || joined) && onlyText(w, commands)) ranges.push([offset + w.start, offset + w.end, long ? `${long[1]}=${blank}` : `${joined[1]} ${blank}`]);
+      else if (/^(?:-F|--file|--body-file|--notes-file)$/.test(w.text) && next?.text === '-') {
+        for (const h of c.heredocs) if (h.quoted) ranges.push([offset + h.start, offset + h.end, '']);
+      }
+    }
+  }
+}
 
 /**
  * Remove the text git commit, tag, notes, merge and revert, and gh, carry as a message, title or body:
- * words about a command, not one. Only text the shell will not run is removed: a single-quoted value,
- * or a double-quoted one with no $( , ${ or backtick inside. `-m` after any other git verb (checkout
- * -m is --merge) is left alone.
+ * words about a command, not one. Only text the shell will not run is removed: a value with no $( ,
+ * ${ or backtick in it, or a quoted here-document (`"$(cat <<'EOF' … EOF)"`, `-F - <<'EOF'`). `-m`
+ * after any other git verb (checkout -m is --merge) is left alone.
  */
 export function stripMessages(cmd) {
-  return String(cmd).replace(MESSAGE_CMD, (m) =>
-    m.replace(MESSAGE_ARG, (all, lead, value) => (value.startsWith('"') && /\$\(|\$\{|`/.test(value) ? all : `${lead}""`)));
+  const src = String(cmd ?? '');
+  const ranges = [];
+  messageRanges(src, 0, 0, ranges);
+  let text = src;
+  for (const [s, e, by] of ranges.sort((a, b) => b[0] - a[0])) text = text.slice(0, s) + by + text.slice(e);
+  return text;
 }

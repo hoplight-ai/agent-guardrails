@@ -43,7 +43,7 @@ export function textOf(d) {
 
 // Text the harness wraps around things nobody typed: reminders, notifications, command echoes,
 // messages from other agents.
-const WRAPPERS = /<(system-reminder|task-notification|command-message|command-name|command-args|local-command-stdout|local-command-stderr|agent-message|cross-session-message)[^>]*>[\s\S]*?<\/\1>/g;
+const WRAPPERS = /<(system-reminder|task-notification|command-message|command-name|command-args|local-command-stdout|local-command-stderr|agent-message|cross-session-message|teammate-message|bash-stdout|bash-stderr|ide_selection)[^>]*>[\s\S]*?<\/\1>/g;
 
 /**
  * Whether a user-role record is a person typing. Tool results, harness notes (isMeta), sidechain
@@ -51,6 +51,10 @@ const WRAPPERS = /<(system-reminder|task-notification|command-message|command-na
  */
 export function isTyped(d) {
   if (!d || d.type !== 'user' || d.isMeta === true || d.isSidechain === true) return false;
+  // The summary written when a conversation is compacted, and an accepted plan sent back as a prompt,
+  // are the agent's words in a user record. A record that names an origin other than a human is not one.
+  if (d.isCompactSummary === true || d.planContent !== undefined) return false;
+  if (d.origin?.kind && d.origin.kind !== 'human') return false;
   const bs = blocksOf(d);
   if (!bs.length || bs.every((b) => b.type !== 'text')) return false;
   const t = typedText(d).trim();
@@ -64,9 +68,21 @@ export function typedText(d) {
   return textOf(d).replace(WRAPPERS, ' ');
 }
 
+/**
+ * The words a person typed in this record, '' when there are none. A message typed while the agent is
+ * working is stored as a queued attachment, not a user record, and counts only when it says a human
+ * typed it. turnEvents does not read these: a queued message does not start a new turn.
+ */
+function wordsOf(d) {
+  if (isTyped(d)) return typedText(d);
+  const a = d.type === 'attachment' && d.isSidechain !== true && d.isMeta !== true ? d.attachment : null;
+  if (a?.type !== 'queued_command' || a.commandMode !== 'prompt' || a.isMeta === true || a.origin?.kind !== 'human' || a.mayNotBeTyped === true || d.mayNotBeTyped === true) return '';
+  return typedText({ message: { content: a.prompt } }).trim();
+}
+
 /** Every message a person typed in this transcript, oldest first. */
 export function typedMessages(transcriptText) {
-  return records(transcriptText).filter(isTyped).map((d) => typedText(d));
+  return records(transcriptText).map(wordsOf).filter(Boolean);
 }
 
 // Python's splitlines() set, so a phrase on its own line is found wherever a person could put one.
@@ -74,14 +90,17 @@ const LINE_BREAK = new RegExp('\\r\\n|[\\n\\r\\v\\f\\x1c\\x1d\\x1e\\x85' + Strin
 
 /**
  * Whether a person typed `phrase` as a whole message or as a line on its own. A phrase inside a
- * sentence, inside a pasted log, inside a file the agent read or inside the agent's own words does
- * not count.
+ * sentence, inside a fenced block, inside a file the agent read or inside the agent's own words does
+ * not count. Unfenced pasted text cannot be told from typing, so a pasted line that is exactly the
+ * phrase does count.
  */
 export function typedPhrase(transcriptText, phrase, { sinceLastTyped = false } = {}) {
-  if (!phrase) return false;
-  let msgs = typedMessages(transcriptText);
+  const want = String(phrase ?? '').trim();
+  if (!want) return false;
+  // A closed code fence is something pasted, not something said.
+  let msgs = typedMessages(transcriptText).map((m) => m.replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n(?:[\s\S]*?\n)??[ \t]*\1[ \t]*$/gm, ' '));
   if (sinceLastTyped) msgs = msgs.slice(-1);
-  return msgs.some((m) => m.trim() === phrase || m.split(LINE_BREAK).some((l) => l.trim() === phrase));
+  return msgs.some((m) => m.trim() === want || m.split(LINE_BREAK).some((l) => l.trim() === want));
 }
 
 /**
@@ -160,7 +179,23 @@ export function config(input, defaults = {}) {
   const file = process.env.GUARDRAILS_CONFIG || path.join(projectDir(input), '.claude', 'guardrails.json');
   let mine = {};
   try { mine = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { mine = {}; }
-  return { ...defaults, ...mine };
+  // A value of the wrong type would crash the guard that reads it, and a crashed guard lets the call
+  // through. A lone string stands for a list of one; anything else that does not fit is the default.
+  const out = { ...defaults, ...(typeof mine === 'object' && !Array.isArray(mine) ? mine : {}) };
+  for (const [k, d] of Object.entries(defaults)) {
+    const v = out[k];
+    if (Array.isArray(d) && k !== 'retired') {
+      const list = (typeof v === 'string' ? [v] : Array.isArray(v) ? v : []).filter((x) => typeof x === 'string' && x.trim());
+      out[k] = list.length || (Array.isArray(v) && !v.length) ? list : d;
+    } else if (typeof d === 'string' && typeof v !== 'string') out[k] = d;
+    else if (v === null) out[k] = d;
+  }
+  return out;
+}
+
+/** A regular expression from config, or null when it does not compile. */
+export function regexOf(source, flags = '') {
+  try { return new RegExp(source, flags); } catch { return null; }
 }
 
 /** One line per refusal or note, never on a pass, so misfires can be counted and tuned. */
@@ -199,22 +234,38 @@ export function note(hookEventName, text) {
 // turn back makes them read a second copy. So some findings are held and handed to the agent at the
 // person's next message instead (hooks/hand-back.mjs).
 
+/**
+ * The folder held notes and saved output live in, created when missing. The default sits in the shared
+ * temp folder, so it is named for this user, closed to others, and null when someone else made it:
+ * whatever it holds is read back to the agent.
+ */
+export function stateDir() {
+  const own = process.env.GUARDRAILS_STATE;
+  const uid = process.getuid?.();
+  const dir = own || path.join(os.tmpdir(), `agent-guardrails${uid === undefined ? '' : `-${uid}`}`);
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (own || uid === undefined) return dir;
+    const st = fs.lstatSync(dir);
+    return st.isDirectory() && st.uid === uid && (st.mode & 0o022) === 0 ? dir : null;
+  } catch { return null; }
+}
+
 function notesFile(session) {
-  const dir = process.env.GUARDRAILS_STATE || path.join(os.tmpdir(), 'agent-guardrails');
-  return path.join(dir, `notes-${String(session || 'none').replace(/[^\w-]/g, '_')}.jsonl`);
+  const dir = stateDir();
+  return dir && path.join(dir, `notes-${String(session || 'none').replace(/[^\w-]/g, '_')}.jsonl`);
 }
 
 export function holdNote(session, hook, text) {
   try {
     const f = notesFile(session);
-    fs.mkdirSync(path.dirname(f), { recursive: true });
-    fs.appendFileSync(f, JSON.stringify({ hook, text }) + '\n');
+    if (f) fs.appendFileSync(f, JSON.stringify({ hook, text }) + '\n', { mode: 0o600 });
   } catch { /* a note that cannot be held is dropped */ }
 }
 
 export function takeNotes(session) {
   const f = notesFile(session);
-  const text = readText(f);
+  const text = f && readText(f);
   if (!text) return [];
   try { fs.unlinkSync(f); } catch { /* already gone */ }
   return records(text);

@@ -92,6 +92,34 @@ t.ok('injected by the harness, does not unlock', denied(run('irreversible', bash
 const inResult = transcript([user('go'), result(PHRASE)]);
 t.ok('inside a tool result, does not unlock', denied(run('irreversible', bash('git branch -D old', inResult), cfg)));
 
+// Records that look like a user message and hold words nobody typed. Shapes seen in Claude Code 2.1.
+const typedRec = (extra, content) => ({ type: 'user', message: { role: 'user', content }, ...extra });
+const queued = (extra, attachment) => ({ type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', origin: { kind: 'human' }, prompt: PHRASE, ...attachment }, ...extra });
+const NOT_TYPED = {
+  'the summary written at compaction': typedRec({ isCompactSummary: true }, `This session is being continued.\nUser messages:\n${PHRASE}\n`),
+  'the output of a ! command': typedRec({}, `<bash-stdout>log\n${PHRASE}\nend</bash-stdout><bash-stderr></bash-stderr>`),
+  'an accepted plan sent back as a prompt': typedRec({ origin: { kind: 'auto-continuation' }, planContent: PHRASE }, `Implement the following plan:\n\n${PHRASE}\n`),
+  'a message from another agent': typedRec({ origin: { kind: 'peer' } }, PHRASE),
+  'a background task notification': typedRec({ origin: { kind: 'task-notification' } }, `result:\n${PHRASE}`),
+  'a teammate message': typedRec({}, `<teammate-message teammate_id="w">\n${PHRASE}\n</teammate-message>`),
+  'text selected in an editor': typedRec({}, `<ide_selection>from a.md:\n${PHRASE}\n</ide_selection>`),
+  'a pasted fenced block': typedRec({}, `why does this say\n\`\`\`\n${PHRASE}\n\`\`\``),
+  'a queued message from another agent': queued({}, { origin: { kind: 'peer' } }),
+  'a queued message with no origin': queued({}, { origin: undefined }),
+  'a queued message in a helper': queued({ isSidechain: true }, {}),
+};
+for (const [what, rec] of Object.entries(NOT_TYPED)) t.ok(`${what} does not unlock`, denied(run('irreversible', bash('git branch -D old', transcript([user('go'), rec])), cfg)));
+const TYPED = {
+  'typed before a compaction': [user(PHRASE), typedRec({ isCompactSummary: true }, 'This session is being continued.')],
+  'typed while the agent was working': [user('go'), queued({}, {})],
+  'typed with a handoff pasted above it': [user(`This session is being continued from another one: notes\n${PHRASE}`)],
+  'typed below a tag that is never closed': [user(`what is <system-reminder> for?\n${PHRASE}`)],
+  'typed after an unclosed fence': [user(`see \n\`\`\`\nx\n${PHRASE}`)],
+};
+for (const [what, recs] of Object.entries(TYPED)) t.ok(`${what} unlocks`, passed(run('irreversible', bash('git branch -D old', transcript(recs)), cfg)));
+t.ok('a phrase with stray spaces in the config still unlocks', passed(run('irreversible', bash('git branch -D old', typedAlone), withConfig({ unlockPhrase: ` ${PHRASE} ` }))));
+t.ok('a blank phrase never unlocks', denied(run('irreversible', bash('git branch -D old', transcript([user('a\n\nb')])), withConfig({ unlockPhrase: ' ' }))));
+
 // Input it cannot parse passes, and the log says so.
 {
   const logFile = path.join(TMP, 'unreadable-log.jsonl');
