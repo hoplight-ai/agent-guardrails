@@ -25,12 +25,17 @@ export const joinLines = (cmd) => String(cmd).replace(/\\\r?\n/g, '');
 // ── Reading a command the way the shell splits it ───────────────────────────────────────────────
 
 const MAX_DEPTH = 40;
+const FROM_COMMAND = /^\$(?:_|BASH_COMMAND|BASH_EXECUTION_STRING|ZSH_EXECUTION_STRING)(?!\w)/;
+// One escape inside $'…': a byte in hex or octal, a code point, a control character, or a letter.
+const C_ESCAPE = /\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|c([\s\S])|([\s\S]?))/y;
+const C_LETTER = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v' };
 const REDIRECT = /&>>|&>|<<<|<<-|<<|<>|<&|>>|>\||>&|<|>/y;
 
 /**
  * Every simple command in a shell text, including those inside ( ), $( ), backticks and <( ), in the
  * order they close. Each is { words, redirects, heredocs, piped }:
- *   words      { text (quotes removed), start, end (offsets in the source), quoted, live, subs };
+ *   words      { text (quotes removed), bare (the letters outside any quote), start, end (offsets in the
+ *              source), quoted, live, subs };
  *              `live` means the shell expands something inside it that a reader cannot see through;
  *   redirects  { op, fd, target (a word or null) };
  *   heredocs   { quoted, closed, start, end } of each here-document body; `closed` is false when its
@@ -66,7 +71,8 @@ export function parseShell(source) {
       if (k >= 0 && k < end) { w.live = true; w.text += src.slice(i, k + 2); i = k + 2; return; }
     }
     if (src[i + 1] === '(') { substitution(w, 2, ')'); return; }
-    if (src[i + 1] === '{') w.live = true;
+    // $_ and $BASH_COMMAND hold words of the command line itself, so they can carry a flag a reader never sees.
+    if (src[i + 1] === '{' || FROM_COMMAND.test(src.slice(i, i + 24))) w.live = true;
     w.text += '$';
     i += 1;
   }
@@ -128,7 +134,7 @@ export function parseShell(source) {
     let redirect = null;
     let piped = pipedIn;
     const command = () => (cmd ??= { words: [], redirects: [], heredocs: [], piped });
-    const word = () => (w ??= { text: '', start: i, end: i, quoted: false, live: false, subs: [] });
+    const word = () => (w ??= { text: '', bare: '', start: i, end: i, quoted: false, live: false, subs: [] });
     const endWord = () => {
       if (!w) return;
       w.end = Math.min(i, end);
@@ -169,7 +175,15 @@ export function parseShell(source) {
         if (src[i + 1] === "'") {
           const x = word();
           x.quoted = true;
-          for (i += 2; i < end && src[i] !== "'"; i += 1) { if (src[i] === '\\') i += 1; x.text += src[i] ?? ''; }
+          // The shell reads the escapes: $'\x2d\x2dforce' is --force.
+          for (i += 2; i < end && src[i] !== "'";) {
+            if (src[i] !== '\\') { x.text += src[i]; i += 1; continue; }
+            C_ESCAPE.lastIndex = i;
+            const m = C_ESCAPE.exec(src);
+            const hex = m[1] ?? m[2] ?? m[3];
+            x.text += hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : m[4] ? String.fromCharCode(parseInt(m[4], 8) & 255) : m[5] ? String.fromCharCode(m[5].toUpperCase().charCodeAt(0) ^ 64) : C_LETTER[m[6]] ?? m[6];
+            i = Math.min(i + m[0].length, end);
+          }
           i += 1;
         } else if (src[i + 1] === '"') { word(); i += 1; doubleQuoted(w); } else dollar(word());
       } else if (c === '`') substitution(word(), 1, '`');
@@ -191,7 +205,7 @@ export function parseShell(source) {
         endCommand(false);
         i += 1;
         if (depth < MAX_DEPTH) { depth += 1; list(')', into); depth -= 1; i += 1; }
-      } else if (c === ')') { endCommand(false); i += 1; } else { word().text += c; i += 1; }
+      } else if (c === ')') { endCommand(false); i += 1; } else { const x = word(); x.text += c; x.bare += c; i += 1; }
     }
     endCommand(false);
   }
