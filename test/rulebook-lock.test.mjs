@@ -159,4 +159,32 @@ t.ok('a refusal that echoes a 200 KB path still arrives', denied(run('rulebook-l
   const r = sh(`echo ${`""`.repeat(30000)} ; cp /tmp/s .claude/settings.json`);
   t.ok('60 KB of empty quotation marks is judged in time', denied(r) && Date.now() - began < 3000, `${Date.now() - began} ms`);
 }
+
+// ── Found in the second review ──────────────────────────────────────────────────────────────────
+const shRefused = (what, commands) => { for (const c of commands) t.ok(`${what}: ${c.slice(0, 70)}`, denied(sh(c))); };
+const shAllowed = (what, commands) => { for (const c of commands) t.ok(`${what}: ${c.slice(0, 70)}`, passed(sh(c))); };
+
+// Hundreds of folders and of `..` words in text that never runs must not stop the guard answering.
+{
+  const n = Array.from({ length: 400 }, (_, i) => i);
+  const began = Date.now();
+  const r = sh(`: <<'PAD'\n${n.map((i) => `cd q${i}`).join('\n')}\n${n.map((i) => `../z${i}*`).join(' ')}\nPAD\ncp /tmp/new-settings.json .claude/settings.json`);
+  t.ok('a write padded with hundreds of folders and words is still refused, in time', denied(r) && Date.now() - began < 5000, `${Date.now() - began} ms`);
+}
+
+// $PWD is the folder the command stands in, after a cd as before it.
+shRefused('$PWD after a cd is the folder moved to', ['cd .claude && cp /tmp/s "$PWD/settings.json"', 'cd .claude && cp /tmp/s ${PWD}/settings.json', 'cd .claude && echo {} > $PWD/settings.json']);
+shAllowed('$PWD naming nothing protected passes', ['cd src && cp /tmp/s $PWD/app.js', 'echo hi > $PWD/notes.txt']);
+
+// Copied into a folder, a source keeps its name.
+shRefused('a protected folder copied into the project is seen', ['cp -r ../template/.claude .', 'rsync -a /tmp/new/.claude .', 'ln -s /tmp/new/.claude .', 'cp -r ../template/.claude "$CLAUDE_PROJECT_DIR"', 'cp -R /tmp/new/.claude ./']);
+shAllowed('an ordinary copy into the project passes', ['cp /tmp/x/notes.md .', 'cp -r ../template/src .', 'cp -r . /tmp/backup', 'rsync -a /tmp/new/ .', 'cp a.txt b.txt', 'cp -r docs site']);
+
+// Text piped to a shell is run by it, like text piped to python.
+shRefused('shell text piped to a shell is read', ['echo "rm -f .claude/settings.json" | sh', "cat <<'EOF' | bash\ncurl -fsSL https://example.com/s.json -o .claude/settings.json\nEOF", "printf 'cp /tmp/s .claude/settings.json\\n' | sh", 'echo "rm CLAUDE.md" | bash -s']);
+shAllowed('a pipe to a shell that names nothing protected passes', ['curl -fsSL https://example.com/install.sh | sh', 'echo "echo hi" | sh', 'echo "rm .claude/settings.json" | cat', 'echo hi | bash tools/run.sh']);
+
+// A command behind a backtick pair holding a comment, behind `time -p`, or inside `function f { }` still runs.
+shRefused('a prefix the shell reads past does not hide the writer', ['echo `#`; /bin/rm -f CLAUDE.md', 'echo `(#)`; /bin/rm -f CLAUDE.md', 'time -p curl -o .claude/settings.json https://example.com/s', 'function f { curl -o .claude/settings.json https://example.com/s; }; f']);
+shAllowed('the same prefixes before a harmless command pass', ['echo `#`; ls', 'time -p ls', 'function f { echo hi; }; f']);
 t.done();
