@@ -55,12 +55,13 @@ export function held(tool, cfg) {
 
 const PERSON = ['email', 'address', 'emailAddress', 'name', 'id'];
 
-/** A value as display text: a string, a number, or the first of `keys` an object holds. */
-function show(v, keys) {
+/** A value as display text: a string, a number, or the first of `keys` an object holds. Nothing real nests deeper than a few levels. */
+function show(v, keys, depth = 0) {
   if (typeof v === 'string' || typeof v === 'number') return String(v).replace(/\s+/g, ' ').trim();
-  if (Array.isArray(v)) return v.map((x) => show(x, keys)).filter(Boolean).join(', ');
+  if (depth > 20) return '';
+  if (Array.isArray(v)) return v.map((x) => show(x, keys, depth + 1)).filter(Boolean).join(', ');
   if (!v || typeof v !== 'object') return '';
-  for (const k of keys) { const s = Array.isArray(v[k]) ? '' : show(v[k], keys); if (s) return s; }
+  for (const k of keys) { const s = Array.isArray(v[k]) ? '' : show(v[k], keys, depth + 1); if (s) return s; }
   return '';
 }
 
@@ -93,7 +94,9 @@ runGuard(import.meta.url, () => {
   const tool = String(input.tool_name ?? '');
   const cfg = config(input, { sendTools: [], sendToolsAllow: [] });
   if (!held(tool, cfg)) return;
-  const what = summary(input.tool_input ?? {});
+  // The send is held whatever the summary can show: a summary that breaks must not let it out.
+  let what = '';
+  try { what = summary(input.tool_input ?? {}); } catch { what = ''; }
   const reason = `This sends something to another person and is hard to recall. Approve only if you mean it to go now.${what ? `\n${what}` : ''}`;
   log('outward-send', 'ask', reason, input);
   ask(reason);

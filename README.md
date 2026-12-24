@@ -16,9 +16,12 @@ they finish. This repository holds the guards that run during the work.
 
 - 19 hooks across five points in a session: 12 before a tool call, 1 after, 4 when a turn ends, 1
   at session start, 1 when the person sends a message.
-- 19 test files, 1,935 assertions, all passing on Node 22 and 24 on Linux and macOS.
-- A red proof: when every guard's answer is removed, all 19 suites fail (1,074 assertions go red).
+- 19 test files, 2,293 assertions, all passing on Node 22 and 24 on Linux and macOS.
+- A red proof: when every guard's answer is removed, all 19 suites fail (1,295 assertions go red).
   A test that still passes with its guard switched off proves nothing, so CI runs this too.
+- A proof for the two scripts that do that counting: a test file that reports no count is a
+  failure, and a suite that says nothing with its guard muted fails the red proof (8 assertions,
+  run by `npm test`).
 - No dependencies. Node built-ins only.
 
 **Where it came from.** These are generalised from the guard set of my private workspace, which runs
@@ -135,6 +138,8 @@ person sends their next message.
   example one that runs a command in the background and reports its lines, is not read.
 - **A prompt sent by a program looks typed.** A message another process types into a session, or a
   phrase alone on a line of plain text the person pastes, cannot be told from the person's own words.
+  The rulebook lock refuses an agent's own write to the session's record, where those words are
+  read from, but only a write it can see: a script that edits that file passes.
 - **It cannot read the model's intent or un-send a message.** End-of-turn checks see a reply after
   the person has. That is why the two about wording hold a note for next time instead of sending
   the turn back.

@@ -2,7 +2,7 @@
 
 // One shell word, with quoted pieces inside it: core.x="a b", "my dir", plain.
 const WORD = String.raw`(?:[^\s"']|"[^"]*"|'[^']*')+`;
-const VALUED = 'git-dir|work-tree|namespace|super-prefix|exec-path|config-env';
+const VALUED = 'git-dir|work-tree|namespace|super-prefix|exec-path|config-env|attr-source|shallow-file';
 
 /**
  * git and its own options before the subcommand: -C <dir>, -c <key=value> (quoted or not), -p, -P,
@@ -17,7 +17,7 @@ export const gitRe = (rest, flags = '') => new RegExp(GIT + rest, flags);
 export const END = String.raw`(?=[\s;&|)"'${'`'}]|$)`;
 
 /** A short flag alone or inside a cluster: -f, -fu, -uf. */
-export const short = (letter) => String.raw`\s-(?!-)[a-zA-Z]*${letter}[a-zA-Z]*${END}`;
+export const short = (letter) => String.raw`\s-(?!-)(?=[a-zA-Z]*${END})[a-zA-Z]*${letter}`;
 
 /** A backslash at the end of a line joins it to the next, before the shell reads any word. */
 export const joinLines = (cmd) => String(cmd).replace(/\\\r?\n/g, '');
@@ -25,12 +25,17 @@ export const joinLines = (cmd) => String(cmd).replace(/\\\r?\n/g, '');
 // ── Reading a command the way the shell splits it ───────────────────────────────────────────────
 
 const MAX_DEPTH = 40;
+const FROM_COMMAND = /^\$(?:_|BASH_COMMAND|BASH_EXECUTION_STRING|ZSH_EXECUTION_STRING)(?!\w)/;
+// One escape inside $'…': a byte in hex or octal, a code point, a control character, or a letter.
+const C_ESCAPE = /\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|c([\s\S])|([\s\S]?))/y;
+const C_LETTER = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v' };
 const REDIRECT = /&>>|&>|<<<|<<-|<<|<>|<&|>>|>\||>&|<|>/y;
 
 /**
  * Every simple command in a shell text, including those inside ( ), $( ), backticks and <( ), in the
  * order they close. Each is { words, redirects, heredocs, piped }:
- *   words      { text (quotes removed), start, end (offsets in the source), quoted, live, subs };
+ *   words      { text (quotes removed), bare (the letters outside any quote), start, end (offsets in the
+ *              source), quoted, live, subs };
  *              `live` means the shell expands something inside it that a reader cannot see through;
  *   redirects  { op, fd, target (a word or null) };
  *   heredocs   { quoted, closed, start, end } of each here-document body; `closed` is false when its
@@ -45,6 +50,17 @@ export function parseShell(source) {
   let end = src.length;
   let depth = 0;
 
+  // Where the ) of each ( is, worked out once, on the first $(( met.
+  let closers = null;
+  function closerOf(at) {
+    if (!closers) {
+      closers = new Map();
+      const open = [];
+      for (let k = 0; k < src.length; k += 1) { if (src[k] === '(') open.push(k); else if (src[k] === ')' && open.length) closers.set(open.pop(), k); }
+    }
+    return closers.get(at) ?? -1;
+  }
+
   // $( ), <( ) or a backtick pair, starting `skip` characters in; its commands go to `out`.
   function substitution(w, skip, close) {
     const s = i;
@@ -53,7 +69,12 @@ export function parseShell(source) {
     i += skip;
     if (depth >= MAX_DEPTH) { w.text += src.slice(s, i); return; }
     depth += 1;
+    // The shell cuts a backtick pair out before it reads what is inside, so a comment or an open
+    // bracket inside it ends at the closing backtick.
+    const outer = end;
+    if (close === '`') { let k = i; while (k < end && src[k] !== '`') k += src[k] === '\\' ? 2 : 1; end = Math.min(k, end); }
     list(close, false);
+    if (close === '`') { i = Math.min(i, end); end = outer; }
     depth -= 1;
     i = Math.min(i + 1, end);
     w.subs.push({ start: s, end: i, from, to: out.length, tick: close === '`' });
@@ -62,11 +83,29 @@ export function parseShell(source) {
 
   function dollar(w) {
     if (src.startsWith('$((', i)) {
-      const k = src.indexOf('))', i + 3);
-      if (k >= 0 && k < end) { w.live = true; w.text += src.slice(i, k + 2); i = k + 2; return; }
+      // A sum only when the bracket that closes the second ( is followed by the one that closes the
+      // first. Otherwise it is $( holding a ( ) group, read below like any other.
+      const c = closerOf(i + 2);
+      // A bracket inside quotes is counted by closerOf too, so the sum never runs past the first )).
+      const k = (c >= 0 && src[c + 1] === ')' ? Math.min(c, src.indexOf('))', i + 3)) : -1) + 1;
+      if (k > 0 && k < end && src[k] === ')') {
+        // The shell runs the $( ) and backticks inside a sum before it adds anything up.
+        w.live = true;
+        w.sum = true;
+        w.text += '$((';
+        i += 3;
+        while (i < k - 1) {
+          if (src[i] === '$' && src[i + 1] === '(' && depth < MAX_DEPTH) { depth += 1; dollar(w); depth -= 1; } else if (src[i] === '`') substitution(w, 1, '`');
+          else { w.text += src[i]; i += 1; }
+        }
+        w.text += '))';
+        i = Math.max(i, k + 1);
+        return;
+      }
     }
     if (src[i + 1] === '(') { substitution(w, 2, ')'); return; }
-    if (src[i + 1] === '{') w.live = true;
+    // $_ and $BASH_COMMAND hold words of the command line itself, so they can carry a flag a reader never sees.
+    if (src[i + 1] === '{' || FROM_COMMAND.test(src.slice(i, i + 24))) w.live = true;
     w.text += '$';
     i += 1;
   }
@@ -90,15 +129,17 @@ export function parseShell(source) {
   function hereBodies(docs, close) {
     for (const d of docs.splice(0)) {
       const start = i;
-      let stop = end;
-      let after = end;
+      // Inside backticks the body cannot pass the closing one: the shell warns, and runs what follows it.
+      const last = end;
+      let stop = last;
+      let after = last;
       let closed = false;
-      for (let at = i; at < end;) {
+      for (let at = i; at < last;) {
         let nl = src.indexOf('\n', at);
-        if (nl < 0 || nl > end) nl = end;
+        if (nl < 0 || nl > last) nl = last;
         const whole = src.slice(at, nl).replace(/\r$/, '');
         const line = d.dash ? whole.replace(/^\t+/, '') : whole;
-        if (line === d.delim) { stop = at; after = Math.min(nl + 1, end); closed = true; break; }
+        if (line === d.delim) { stop = at; after = Math.min(nl + 1, last); closed = true; break; }
         // `EOF)"` with the bracket on the same line: the shell warns, and still runs what follows.
         if (close === ')' && d.delim && line.startsWith(d.delim) && /^\s*\)/.test(line.slice(d.delim.length))) { stop = at; after = src.indexOf(')', at + d.delim.length); closed = true; break; }
         at = nl + 1;
@@ -128,7 +169,7 @@ export function parseShell(source) {
     let redirect = null;
     let piped = pipedIn;
     const command = () => (cmd ??= { words: [], redirects: [], heredocs: [], piped });
-    const word = () => (w ??= { text: '', start: i, end: i, quoted: false, live: false, subs: [] });
+    const word = () => (w ??= { text: '', bare: '', start: i, end: i, quoted: false, live: false, subs: [] });
     const endWord = () => {
       if (!w) return;
       w.end = Math.min(i, end);
@@ -169,11 +210,19 @@ export function parseShell(source) {
         if (src[i + 1] === "'") {
           const x = word();
           x.quoted = true;
-          for (i += 2; i < end && src[i] !== "'"; i += 1) { if (src[i] === '\\') i += 1; x.text += src[i] ?? ''; }
+          // The shell reads the escapes: $'\x2d\x2dforce' is --force.
+          for (i += 2; i < end && src[i] !== "'";) {
+            if (src[i] !== '\\') { x.text += src[i]; i += 1; continue; }
+            C_ESCAPE.lastIndex = i;
+            const m = C_ESCAPE.exec(src);
+            const hex = m[1] ?? m[2] ?? m[3];
+            x.text += hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : m[4] ? String.fromCharCode(parseInt(m[4], 8) & 255) : m[5] ? String.fromCharCode(m[5].toUpperCase().charCodeAt(0) ^ 64) : C_LETTER[m[6]] ?? m[6];
+            i = Math.min(i + m[0].length, end);
+          }
           i += 1;
         } else if (src[i + 1] === '"') { word(); i += 1; doubleQuoted(w); } else dollar(word());
       } else if (c === '`') substitution(word(), 1, '`');
-      else if (c === '#' && !w) { const k = src.indexOf('\n', i); i = k < 0 || k > end ? end : k; } else if (c === '\n') { endCommand(false); i += 1; if (docs.length) hereBodies(docs, close); } else if (c === ' ' || c === '\t' || c === '\r') { endWord(); i += 1; } else if ((c === '<' || c === '>') && src[i + 1] === '(') substitution(word(), 2, ')');
+      else if (c === '#' && !w) { let k = src.indexOf('\n', i); if (k < 0 || k > end) k = end; i = k; } else if (c === '\n') { endCommand(false); i += 1; if (docs.length) hereBodies(docs, close); } else if (c === ' ' || c === '\t' || c === '\r') { endWord(); i += 1; } else if ((c === '<' || c === '>') && src[i + 1] === '(') substitution(word(), 2, ')');
       else if (c === '<' || c === '>' || (c === '&' && src[i + 1] === '>')) {
         let fd = null;
         if (w && !w.quoted && /^\d+$/.test(w.text)) { fd = w.text; w = null; } else endWord();
@@ -191,7 +240,7 @@ export function parseShell(source) {
         endCommand(false);
         i += 1;
         if (depth < MAX_DEPTH) { depth += 1; list(')', into); depth -= 1; i += 1; }
-      } else if (c === ')') { endCommand(false); i += 1; } else { word().text += c; i += 1; }
+      } else if (c === ')') { endCommand(false); i += 1; } else { const x = word(); x.text += c; x.bare += c; i += 1; }
     }
     endCommand(false);
   }
@@ -216,7 +265,9 @@ export function programAt(words) {
   let i = 0;
   while (i < words.length) {
     const w = words[i];
-    if (RESERVED.has(w) || ASSIGNMENT.test(w)) { i += 1; continue; }
+    // `function NAME { … }` names a function; `time -p` is still the word `time`.
+    if (w === 'function') { i += 2; continue; }
+    if (RESERVED.has(w) || ASSIGNMENT.test(w)) { i += 1; if (w === 'time') while (/^-(p|-)$/.test(words[i] ?? '')) i += 1; continue; }
     const valued = Object.hasOwn(WRAPPERS, base(w)) ? WRAPPERS[base(w)] : null;
     if (valued === null) return i;
     const wrapper = base(w);
@@ -260,12 +311,14 @@ export function commandsIn(source, depth = 0) {
     const args = words.slice(at + 1);
     found.push({ name, path: words[at], args, redirects: c.redirects, heredocs, piped: c.piped });
     if (depth >= 5) continue;
+    // One at a time: a text can hold more commands than a single call takes as arguments.
+    const inner = (text) => { for (const x of commandsIn(text, depth + 1)) found.push(x); };
     const script = scriptArg(name, args);
-    if (script) found.push(...commandsIn(script.text, depth + 1));
-    else if (name === 'eval') found.push(...commandsIn(args.join(' '), depth + 1));
+    if (script) inner(script.text);
+    else if (name === 'eval') inner(args.join(' '));
     else if (SHELLS.has(name)) {
-      for (const h of heredocs) found.push(...commandsIn(h, depth + 1));
-      for (const r of c.redirects) if (r.op === '<<<' && r.target) found.push(...commandsIn(r.target.text, depth + 1));
+      for (const h of heredocs) inner(h);
+      for (const r of c.redirects) if (r.op === '<<<' && r.target) inner(r.target.text);
     }
   }
   return found;
@@ -273,7 +326,7 @@ export function commandsIn(source, depth = 0) {
 
 // ── Messages ────────────────────────────────────────────────────────────────────────────────────
 
-const GIT_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--exec-path', '--config-env']);
+const GIT_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--exec-path', '--config-env', '--attr-source', '--shallow-file']);
 const MESSAGE_VERB = new Set(['commit', 'tag', 'notes', 'merge', 'revert']);
 const GH_GROUP = new Set(['pr', 'issue', 'release', 'repo', 'gist']);
 const LONG_MESSAGE = /^--(?:message|title|body|notes)$/;
@@ -288,7 +341,7 @@ export function gitVerbAt(args) {
 /** Whether a word is only text: nothing expanded, or a quoted here-document handed to cat and nothing else. */
 function onlyText(w, commands) {
   if (!w.live) return true;
-  if (w.subs.length !== 1 || w.subs[0].tick || /\$\{/.test(w.text.replace(/\$\([\s\S]*\)/, ''))) return false;
+  if (w.sum || w.subs.length !== 1 || w.subs[0].tick || /\$\{/.test(w.text.replace(/\$\([\s\S]*\)/, ''))) return false;
   const inner = commands.slice(w.subs[0].from, w.subs[0].to);
   const c = inner[0];
   return inner.length === 1 && c.words.length === 1 && c.words[0].text === 'cat' && c.redirects.length === 1 && c.heredocs.length === 1 && c.heredocs[0].quoted && c.heredocs[0].closed;
@@ -342,6 +395,13 @@ export function stripMessages(cmd) {
   const ranges = [];
   messageRanges(src, 0, 0, ranges);
   let text = src;
-  for (const [s, e, by] of ranges.sort((a, b) => b[0] - a[0])) text = text.slice(0, s) + by + text.slice(e);
+  // Last range first, so the offsets before it still hold. One here-document can be named twice
+  // (`-F - -F -`): a range that reaches into text already replaced is skipped, or it would eat what follows.
+  let done = src.length;
+  for (const [s, e, by] of ranges.sort((a, b) => b[0] - a[0] || b[1] - a[1])) {
+    if (e > done) continue;
+    text = text.slice(0, s) + by + text.slice(e);
+    done = s;
+  }
   return text;
 }

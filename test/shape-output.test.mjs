@@ -71,4 +71,11 @@ if (process.getuid) {
   fs.chmodSync(state, 0o777);
   t.ok('output is left alone when the folder is open to others', shaped(lines(300), { TMPDIR: tmp, GUARDRAILS_STATE: '' }) === undefined);
 }
+
+// An answer longer than a pipe holds must still arrive whole, or the shaping is silently lost.
+{
+  const wide = run('shape-output', call(Array.from({ length: 300 }, (_, i) => `${i} ${'x'.repeat(8000)}`).join('\n')));
+  const kept = wide.out?.hookSpecificOutput?.updatedToolOutput?.stdout ?? '';
+  t.ok('a shaped output of 800 KB still arrives', kept.startsWith('0 x') && kept.split('\n').length < 150);
+}
 t.done();

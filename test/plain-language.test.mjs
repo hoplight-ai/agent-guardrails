@@ -47,4 +47,28 @@ t.ok('an off phrase of the wrong type leaves the default one working', check('Th
 const began = Date.now();
 for (const r of ['a/', 'a.', '_', '../', 'src/', 'a-', '``a', 'a.com/', '[](']) check(r.repeat(100000 / r.length));
 t.ok('100 KB replies are read quickly', Date.now() - began < 8000);
+
+// One long token joined by underscores was read again from every underscore.
+{
+  const start = Date.now();
+  for (const r of ['a_', '_a', 'ab_', 'A_B', 'a.b_']) check(r.repeat(50000 / r.length));
+  t.ok('a 50 KB token joined by underscores is read quickly', Date.now() - start < 4000);
+}
+for (const p of ['_src/export_', '_/etc/hosts_', '_.env_', '__init__.py', 'my_file.js', 'snake_case/path.ts']) t.ok(`a path beside an underscore is noted: ${p}`, /file names or paths/.test(check(`We use ${p} here`).note));
+for (const p of ['a@b_c.md', 'my_lib/thing', 'snake_case']) t.ok(`the tail of a longer word is not a path: ${p}`, check(`We use ${p} here`).note === '');
+
+// A turn another guard sent back stops twice; its note is held once.
+{
+  const session_id = 'pl-twice';
+  const stopped = { transcript_path: transcript([user('how did it go?'), asst('Twice as fast \u2014 nice.')]), session_id, stop_hook_active: false };
+  run('plain-language', stopped);
+  run('plain-language', { ...stopped, stop_hook_active: true });
+  const note = reasonOf(run('hand-back', { session_id, prompt: 'next' }));
+  t.ok('a second stop does not hold the same note twice', note.split('[plain-language]').length === 2, note);
+}
+
+// plainWords of the wrong type is ignored, like every other setting.
+for (const plainWords of [['widget', 'gadget'], 'widget', 7]) {
+  t.ok(`plainWords of the wrong type flags nothing: ${JSON.stringify(plainWords)}`, check('There were 0 failures and 12 passes.', 'x', withConfig({ plainWords })).note === '');
+}
 t.done();

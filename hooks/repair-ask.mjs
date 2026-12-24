@@ -85,7 +85,7 @@ function asksIn(line) {
   return parts.filter((s) => {
     const at = ASK.exec(s);
     if (at) return !FACTS.test(s.slice(0, at.index).split(',').pop()) && !CHOICE.test(s);
-    return /\?(?=[\s*_)]|$)/.test(s) && !/^\W*(so |and |but )?(which|what|who|whom|whose|when|where|why|how)\b/i.test(s) && !CHOICE.test(s) && !OF_YOU.test(s) && FIX.test(s);
+    return /\?(?=[\s*_)]|$)/.test(s) && !/^\W*(so |and |but )?(which|what|who|whom|whose|when|where|why|how|does|did|has|have|had|was|were)\b/i.test(s) && !CHOICE.test(s) && !OF_YOU.test(s) && FIX.test(s);
   });
 }
 
