@@ -128,4 +128,8 @@ t.ok('one string works as a list of one', passed(run('outside-folder', call('Rea
 // A command of 130,000 words must be judged like a short one: a guard that breaks on it lets the call through.
 t.ok('a very long command is still judged', denied(run('outside-folder', call('Bash', { command: `echo ${'a '.repeat(130000)}; ls ~/Desktop` }), env)));
 t.ok('a very long text handed to eval is still judged', denied(run('outside-folder', call('Bash', { command: `eval "${':;'.repeat(130000)}ls ~/Desktop"` }), env)));
+
+// A backslash that ends a comment joins nothing: the next line runs.
+for (const command of ['# note \\\nfind ~ -name x', '# note \\\nls ~']) t.ok(`a backslash ending a comment does not hide the next line: ${command.slice(9)}`, denied(run('outside-folder', call('Bash', { command }), env)));
+t.ok('a line joined by a backslash is still read whole', denied(run('outside-folder', call('Bash', { command: 'ls ~/Desk\\\ntop' }), env)));
 t.done();

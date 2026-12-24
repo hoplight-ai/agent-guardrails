@@ -235,4 +235,60 @@ t.ok('a message option given twice with nothing dangerous after it passes', pass
     t.ok(`a very long text handed to ${what} is still judged`, denied(run('irreversible', bash(c, none), cfg)));
   }
 }
+
+// ── Found in the second review ──────────────────────────────────────────────────────────────────
+const refuses = (what, commands) => { for (const c of commands) t.ok(`${what}: ${c.slice(0, 80)}`, denied(run('irreversible', bash(c, none), cfg))); };
+const allows = (what, commands) => { for (const c of commands) t.ok(`${what}: ${c.slice(0, 80)}`, passed(run('irreversible', bash(c, none), cfg))); };
+
+// The shell runs the $( ) and backticks inside $(( )) before it adds anything up.
+refuses('a command inside a sum is run', [
+  "git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)$(( $(rm -rf src) + 1 ))\"",
+  'echo $(( $(git checkout HEAD src/app.js) ))',
+  'echo $(( $(git push origin "+main") ))',
+  'echo $(( `git checkout HEAD src/app.js` + 1 ))',
+  'echo $((git checkout HEAD src/app.js); (echo x))',
+  "git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)$((rm -rf src); (echo))\"",
+]);
+allows('a sum that runs nothing passes', ['echo $((1+2))', 'echo $(( (1+2) * 3 ))', 'x=$(( x > 3 ? 1 : 0 ))', 'git commit -m "bump to $((n+1))"', 'for i in $(seq 1 $((n-1))); do echo $i; done', 'echo "$(( $(wc -l < a.txt) + 1 ))"']);
+
+// git and rm take any shortening of a long option that names only one.
+refuses('a shortened long option is the same option', ['git reset --har', 'git reset --h HEAD~1', 'git push --del origin old', 'git push --mirro', 'git branch --del old', 'git clean --forc', 'git checkout --forc main', 'git switch --discard main',
+  'git restore --worktre --staged src/app.js', 'git worktree remove --forc ../copy', 'rm --recursiv src', 'rm --rec --forc src']);
+allows('another long option is not mistaken for one', ['git push --dry-run origin main', 'git switch --detach v1', 'git reset --soft HEAD~1', 'git reset --mixed', 'git reset --merge', 'git branch --show-current', 'git branch --list', 'git branch --merged',
+  'git push --follow-tags', 'git push --tags', 'git push --set-upstream origin x', 'git restore --staged src/app.js', 'git worktree remove ../copy', 'rm --force file.txt', 'rm --interactive x', 'git checkout --detach', 'git checkout --track origin/x']);
+
+// git takes options between the commit and the file.
+refuses('options after the commit do not hide the file', ['git checkout HEAD -q src/app.js', 'git checkout HEAD --quiet src/app.js', 'git checkout HEAD~1 --progress src/app.js', 'git checkout @ -q src/app.js']);
+allows('a checkout of a commit with no file passes', ['git checkout HEAD -q', 'git checkout HEAD~2 --detach', 'git checkout HEAD -b new', 'git diff HEAD --stat', 'git show HEAD --stat src/app.js']);
+
+// A backslash that ends a comment, or a line of a quoted here-document, joins nothing: the next line runs.
+refuses('a backslash ending a comment does not hide the next line', ['# note: windows path is C:\\\ngit checkout HEAD src/app.js', '# note: windows path is C:\\\ngit push origin "+main"', '# note: windows path is C:\\\nrm -rf src',
+  'echo hi # trailing \\\ngit checkout HEAD src/app.js', "cat <<'EOF' > notes.txt\nsome text \\\nEOF\ngit checkout HEAD src/app.js"]);
+refuses('a line joined by a backslash is still read whole', ['git reset \\\n --hard HEAD~1', 'rm \\\n -rf src', 'git pu\\\nsh origin "+main"']);
+allows('a backslash ending a comment before a harmless line passes', ['# path is C:\\\nls src', 'rm -rf dist \\\n  build', 'ls \\\n  src']);
+
+// Inside backticks, a comment or an unfinished here-document ends at the closing backtick.
+refuses('what follows a backtick pair is still read', ['echo `true # x` ; git checkout HEAD src/app.js', 'echo `true # x` ; git push origin "+main"', "echo `cat <<'EOF'\nhello\n` ; git checkout HEAD src/app.js"]);
+allows('a comment inside backticks before a harmless command passes', ['echo `date # now`; ls']);
+
+// A statement inside a DO block or a function body is judged like one outside it.
+const sqlCall = (query, tool = 'mcp__db__execute_sql') => ({ tool_name: tool, tool_input: { query }, transcript_path: none, session_id: 's' });
+for (const q of ["DO $$ BEGIN UPDATE users SET plan = (SELECT id FROM plans WHERE name = 'free'); END $$", "CREATE FUNCTION f() RETURNS void AS $$ BEGIN UPDATE users SET plan = (SELECT id FROM plans WHERE name = 'free'); END $$ LANGUAGE plpgsql",
+  'DO $$ BEGIN DELETE FROM users USING (SELECT 1 FROM b WHERE x = 1) s; END $$']) t.ok(`a row change with no WHERE of its own inside a body is refused: ${q.slice(0, 60)}`, denied(run('irreversible', sqlCall(q), cfg)));
+t.ok('a row change with its own WHERE inside a body passes', passed(run('irreversible', sqlCall('DO $$ BEGIN DELETE FROM users WHERE id IN (SELECT id FROM old); END $$'), cfg)));
+
+// A query the tool carries under both names, or as something other than text, is still judged.
+t.ok('SQL under the second name is judged when the first is harmless', denied(run('irreversible', { ...sqlCall('SELECT 1'), tool_input: { query: 'SELECT 1', sql: 'DROP TABLE users' } }, cfg)));
+{
+  const deep = `${'['.repeat(20000)}"x"${']'.repeat(20000)}`;
+  const input = `{"tool_name":"mcp__db__apply_migration","tool_input":{"query":${deep}},"transcript_path":${JSON.stringify(none)},"session_id":"s"}`;
+  t.ok('a migration whose query is not text is still refused', denied(run('irreversible', input, cfg)));
+}
+
+// 40 KB of one flag letter is read in one pass.
+{
+  const began = Date.now();
+  const r = run('irreversible', bash(`git push -${'f'.repeat(40000)}!; rm -rf src`, none), cfg);
+  t.ok('a very long run of flag letters is judged in time', denied(r) && Date.now() - began < 2000, `${Date.now() - began} ms`);
+}
 t.done();
