@@ -49,7 +49,7 @@ export const PAID = [
   { label: 'an AI SDK generation', kind: 'call', re: /\b(generateText|streamText|generateObject|streamObject)\s*\(/ },
 ];
 const JS_NETWORK = /\bfetch\s*\(|(?:from|require\s*\(|import)\s*['"](?:node:)?(?:https?|http2|net|tls)['"]|['"](?:axios|undici|node-fetch|got|ky|openai)['"]/;
-const PY_NETWORK = /(?:^|;)[ \t]*(?:import|from)\s+(?:[\w.]+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*)*(?:requests|httpx|aiohttp|openai|anthropic|urllib\.request|urllib\s+import\s+request)\b/m;
+const PY_NETWORK = /(?:^|;)[ \t]*(?:import|from)\s+(?:[\w.]+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*)*(?:requests|httpx|aiohttp|openai|anthropic|google\.genai|google\.generativeai|google\s+import\s+genai|urllib\.request|urllib\s+import\s+request)\b/m;
 // Every import and require: the name when it is written out, nothing when it is worked out as it runs.
 const JS_IMPORT = /\b(?:from\s*|import\s*|(?:import|require)\s*\(\s*)['"]([^'"]+)['"]|\b(?:import|require)\s*\(\s*(?!['"\s)])/g;
 /** Whether inline JavaScript can hold a paid client: it reaches the network or loads more than Node's own modules. */
@@ -195,13 +195,21 @@ function followNpm(script, dir, run, depth, around = false) {
 
 /** Code handed to an interpreter as text: -e, -c, a here-document; and the module `python -m` names. */
 function followInline(c, dirs, run, depth) {
-  const py = /^python[\d.]*$/.test(c.name);
-  if (!py && !/^(?:node|bun|tsx)$/.test(c.name)) return;
-  if (py && c.args.includes('-m')) for (const d of dirs) for (const f of pyFiles(d, c.args[c.args.indexOf('-m') + 1] ?? '', '__main__')) followFile(f, dirs, run, depth + 1);
-  const flag = c.args.findIndex((a) => (py ? /^-[a-zA-Z]*c$/ : /^(?:-e|-p|-pe|--eval|--print)$/).test(a));
-  const texts = flag >= 0 ? [c.args[flag + 1] ?? ''] : [];
-  // With a script named, what comes in on standard input is that script's data.
-  if (c.args.every((a) => a.startsWith('-'))) for (const t of [...c.heredocs, ...c.redirects.filter((r) => r.op === '<<<' && r.target).map((r) => r.target.text)]) texts.push(t);
+  // The interpreter may stand behind a runner (`uv run python -c`, `npx tsx -e`), as a script file may.
+  const words = [c.name, ...c.args];
+  const at = words.findIndex((w) => /^(?:python[\d.]*|node|bun|tsx)$/.test(path.basename(w)));
+  if (at < 0) return;
+  const py = /^python/.test(path.basename(words[at]));
+  const args = words.slice(at + 1);
+  if (py && args.includes('-m')) for (const d of dirs) for (const f of pyFiles(d, args[args.indexOf('-m') + 1] ?? '', '__main__')) followFile(f, dirs, run, depth + 1);
+  const flag = args.findIndex((a) => (py ? /^-[a-zA-Z]*c$/ : /^(?:-e|-p|-pe|--eval|--print)$/).test(a));
+  const texts = flag >= 0 ? [args[flag + 1] ?? ''] : [];
+  const joined = py ? undefined : args.find((a) => a.startsWith('--eval='));
+  if (joined) texts.push(joined.slice('--eval='.length));
+  // With a script named, what comes in on standard input is that script's data. A lone `-` names
+  // standard input as the script, whatever follows it.
+  const first = args.find((a) => a === '-' || !a.startsWith('-'));
+  if (first === undefined || (first === '-' && flag < 0)) for (const t of [...c.heredocs, ...c.redirects.filter((r) => r.op === '<<<' && r.target).map((r) => r.target.text)]) texts.push(t);
   for (const text of texts) {
     run.code.push({ text, py });
     for (const d of dirs) followImports(text, path.join(d, py ? 'inline.py' : 'inline.mjs'), dirs, run, depth + 1);
@@ -280,7 +288,9 @@ export function verdict(input, transcriptText, cfg) {
   else if (tool === 'Bash') {
     const cmd = String(input?.tool_input?.command ?? '');
     if (onlyReads(cmd)) return null;
-    const direct = /\b(curl|wget|http)\b/.test(cmd) && paidList(cfg).find((p) => names(p, cmd));
+    // A commit or pull-request message is words about a command; what the shell would run inside one is kept.
+    const said = stripMessages(cmd);
+    const direct = /\b(curl|wget|http)\b/.test(said) && paidList(cfg).find((p) => names(p, said));
     found = direct ? { label: direct.label, file: null } : paidIn(whatRuns(cmd, input?.cwd || projectDir(input), projectDir(input)), cfg);
   }
   if (!found) return null;
