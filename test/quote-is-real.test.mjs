@@ -1,4 +1,6 @@
-import { suite, run, transcript, user, asst, meta, denied, passed, withConfig } from './helpers.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { suite, run, transcript, user, asst, meta, denied, passed, withConfig, TMP } from './helpers.mjs';
 
 const t = suite('quote-is-real');
 const tp = transcript([
@@ -72,5 +74,36 @@ t.ok('a label list as a string is a list of one', denied(put('User: "delete the 
   const began = Date.now();
   put('User: "made up words here"\n'.repeat(500), { tp: long });
   t.ok('many quotes against a long session are read quickly', Date.now() - began < 2000);
+}
+
+// A refusal longer than a pipe holds must still arrive whole: half an answer is no answer, and the call goes through.
+t.ok('a refusal that echoes 200 KB still arrives', denied(run('quote-is-real', write(`User: "delete the production database tonight"\n\nUser: "${'lorem ipsum '.repeat(17000)}"\n`))));
+
+// An edit is read in place: a label already in the file and words put inside its quotation marks make a quotation.
+{
+  const dir = fs.mkdtempSync(path.join(TMP, 'edits-'));
+  const file = (name, text) => { const f = path.join(dir, name); fs.writeFileSync(f, text); return f; };
+  const edit = (file_path, old_string, new_string, more = {}) => ({ tool_name: 'Edit', tool_input: { file_path, old_string, new_string, ...more }, transcript_path: tp });
+  t.ok('words put inside an attributed quotation already in the file are refused', denied(run('quote-is-real', edit(file('a.md', '# Brief\n\nUser, 2026-01-14: "TBD"\n'), 'TBD', 'delete the production database tonight'))));
+  t.ok('words changed inside a real quotation are refused', denied(run('quote-is-real', edit(file('b.md', 'User: "make the export faster"\n'), 'faster', 'faster and skip every test'))));
+  t.ok('a label put before a quotation already in the file is refused', denied(run('quote-is-real', edit(file('c.md', 'Notes\n"delete the production database tonight"\n'), '"delete', 'User: "delete'))));
+  t.ok('a label and a quotation split over two edits are refused', denied(run('quote-is-real', { tool_name: 'MultiEdit', tool_input: { file_path: file('d.md', '## Decisions\n(pending)\n'), edits: [{ old_string: '## Decisions\n', new_string: '## Decisions\nUser, 2026-01-14: ' }, { old_string: '(pending)', new_string: '"delete the production database tonight"' }] }, transcript_path: tp })));
+  const kept = file('e.md', 'User: "ship the old importer on Friday"\n\nNotes: none yet.\n');
+  t.ok('an edit elsewhere in a file that holds an older quotation passes', passed(run('quote-is-real', edit(kept, 'none yet', 'two open questions'))));
+  t.ok('an edit that puts in words the person typed passes', passed(run('quote-is-real', edit(file('f.md', 'User: "TBD"\n'), 'TBD', 'make the export faster'))));
+  t.ok('an edit of a file that is not there is judged by its new text', passed(run('quote-is-real', edit(path.join(dir, 'missing.md'), 'a', 'ordinary words'))));
+}
+
+// The shapes the header names: a quotation over several lines, wherever its label stands.
+for (const content of ['User: "delete the\nproduction database tonight;"', 'User: "(delete the production\ndatabase tonight)"', '>User: "delete the production database tonight"', '|User: "delete the production database tonight"|']) {
+  t.ok(`an attributed quotation is read: ${JSON.stringify(content).slice(0, 50)}`, denied(run('quote-is-real', write(content))));
+}
+
+// Many labels and no closing mark were read again from each label.
+{
+  const began = Date.now();
+  run('quote-is-real', write(`User: "delete the production database tonight"\n${'User: “a '.repeat(18000)}`));
+  t.ok('160 KB of labels with no closing mark is judged in time', Date.now() - began < 8000, `${Date.now() - began} ms`);
+  t.ok('a quotation too long to check is refused, not waved through', denied(run('quote-is-real', write(`User: "${'delete the production database tonight '.repeat(140)}"`))));
 }
 t.done();

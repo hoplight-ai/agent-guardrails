@@ -151,4 +151,12 @@ t.ok('a message option given twice does not hide the next command', denied(sh("g
 // A command of 130,000 words must be judged like a short one: a guard that breaks on it lets the call through.
 t.ok('a very long command is still judged', denied(sh(`echo ${'a '.repeat(130000)}; cp /tmp/s .claude/settings.json`)));
 t.ok('a very long text handed to eval is still judged', denied(sh(`eval "${':;'.repeat(130000)}cp /tmp/s .claude/settings.json"`)));
+
+// A refusal longer than a pipe holds must still arrive whole: half an answer is no answer, and the write goes through.
+t.ok('a refusal that echoes a 200 KB path still arrives', denied(run('rulebook-lock', call('Write', { file_path: `${TMP}/${'./'.repeat(100000)}.claude/settings.json` }), cfg)));
+{
+  const began = Date.now();
+  const r = sh(`echo ${`""`.repeat(30000)} ; cp /tmp/s .claude/settings.json`);
+  t.ok('60 KB of empty quotation marks is judged in time', denied(r) && Date.now() - began < 3000, `${Date.now() - began} ms`);
+}
 t.done();

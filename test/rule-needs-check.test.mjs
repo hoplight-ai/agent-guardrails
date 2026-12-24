@@ -90,4 +90,27 @@ t.ok('a cwd that is not text does not switch the guard off', denied(run('rule-ne
   claude(`x${' '.repeat(100000)}y\n`);
   t.ok('a long run of spaces is read quickly', Date.now() - began < 2000);
 }
+
+// A refusal longer than a pipe holds must still arrive whole.
+t.ok('a refusal that names 200 KB of enforcer still arrives', denied(run('rule-needs-check', write('.claude/rules/long.md', `---\nenforced_by: ${'x'.repeat(200000)}\n---\nNever push to main without a review.\n`))));
+
+// A rule between two --- lines is still a rule; only the values of real frontmatter keys are left unread.
+for (const content of ['---\nNever push to main without a review.\nAlways run the tests first.\n---\nThe build took 4 minutes.\n', '---\n\nNever push to main without a review.\n\n---\n', '---\n- Never push to main without a review.\n---\nNotes.\n', '---\n# Never push to main without a review.\nname: x\n---\nNotes.\n']) {
+  t.ok(`a rule written between two --- lines is refused: ${JSON.stringify(content).slice(0, 40)}`, denied(run('rule-needs-check', write('CLAUDE.md', content))));
+}
+for (const content of ['---\nname: reviewer\ndescription: Use this agent when you must review code before a merge.\n---\nReviewed 12 changes last week.\n', '---\nname: reviewer\ndescription: >\n  Use this agent when you must review code\n  before a merge.\ntools:\n  - Read\n---\nReviewed 12 changes last week.\n']) {
+  t.ok(`ordinary frontmatter values are not read as rules: ${JSON.stringify(content).slice(15, 55)}`, passed(run('rule-needs-check', write('.claude/agents/reviewer.md', content))));
+}
+
+// One note, however its path is spelled.
+for (const p of ['memory//style.md', 'memory/./style.md', 'memory/x/../style.md']) {
+  t.ok(`a memory note is watched however its path is spelled: ${p}`, denied(run('rule-needs-check', { tool_name: 'Write', tool_input: { file_path: `/home/sample/.claude/projects/p/${p}`, content: 'Always answer in one line.\n' }, cwd: TMP })));
+}
+t.ok('the memory index is still exempt', passed(run('rule-needs-check', { tool_name: 'Write', tool_input: { file_path: '/home/sample/.claude/projects/p/memory/./MEMORY.md', content: 'Always answer in one line.\n' }, cwd: TMP })));
+
+{
+  const began = Date.now();
+  run('rule-needs-check', write('CLAUDE.md', `Never push to main without a review.\n${'“'.repeat(160000)}\n`));
+  t.ok('160 KB of opening quotation marks is judged in time', Date.now() - began < 3000, `${Date.now() - began} ms`);
+}
 t.done();
