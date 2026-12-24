@@ -79,7 +79,7 @@ function textsOf(input) {
   const tool = String(input?.tool_name ?? '');
   if (tool === 'Write') return [ti.content];
   if (tool === 'Edit') return [ti.new_string];
-  if (tool === 'MultiEdit') return (ti.edits ?? []).map((e) => e?.new_string);
+  if (tool === 'MultiEdit') return [ti.edits].flat().map((e) => e?.new_string);
   if (tool === 'Agent' || tool === 'Task') return [ti.prompt];
   return [];
 }

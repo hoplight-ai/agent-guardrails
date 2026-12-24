@@ -56,6 +56,7 @@ t.ok('reviews a helper started count for that helper', denied(run('review-rounds
   t.ok('two reviewers started together: the third round passes', passed(run('review-rounds', call(both, rv('export', 'code', 3), { tool_use_id: 'r3' }))));
   t.ok('two reviewers started together: the fourth is refused', denied(run('review-rounds', call(both, fourth, { tool_use_id: 'r4' }))));
 }
+t.ok('past reviews started as Task count', denied(run('review-rounds', call(transcript([1, 2, 3].map((i) => use('Task', { prompt: rv('export', 'code', i) }, `k${i}`))), fourth))));
 for (const line of ['REVIEW job=Export kind=Code round=4', 'REVIEW job="export" kind=`code` round=4', 'REVIEW job=export, kind=code; round=4']) {
   t.ok(`the same job spelled differently: ${line}`, denied(run('review-rounds', call(past(3), line))));
 }

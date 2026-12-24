@@ -13,7 +13,7 @@
 // background anyway (for example the one command that lands and closes a piece of work).
 //
 // WHAT IT READS: only the words the shell would run. Quoted text, comments and here-documents count
-// when they are handed to a shell (`bash -c "..."`, eval, ssh) and are skipped otherwise. A loop that
+// when they are handed to a shell (`bash -c "..."`, eval, ssh, su) and are skipped otherwise. A loop that
 // reads its input (`while read line`) is not a wait.
 //
 // WHAT IT DOES NOT SEE: a wait inside a script file or another language, and `xargs sleep`.
@@ -32,7 +32,7 @@ export const WAITS = [
   ['a followed log', /\btail\s([^\n]{0,200}?\s)?(-[\dbcqrvz]*[fF][\dbcqrvznF]*|--follow(=\w+)?)(?=\s|$)/],
 ];
 
-const SHELL = /^(?:.*\/)?(?:(?:ba|z|da|k)?sh|ssh|eval)$/;
+const SHELL = /^(?:.*\/)?(?:(?:ba|z|da|k)?sh|ssh|su|eval)$/;
 
 /** The words a command runs, one command a line, with quoted text left out unless a shell is handed it. */
 export function run(cmd, depth = 0) {

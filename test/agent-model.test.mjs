@@ -55,6 +55,11 @@ t.ok('a built-in name with no file of its own is refused', denied(type('Explore'
 def(P, 'Explore', 'haiku');
 t.ok('a definition that replaces a built-in is read', passed(type('Explore')));
 
+fs.mkdirSync(path.join(P, '.claude', 'agents', 'team'), { recursive: true });
+fs.writeFileSync(path.join(P, '.claude', 'agents', 'team', 'nested.md'), '---\nname: nested\nmodel: haiku\n---\nbody\n');
+t.ok('a definition one folder deep is read', passed(type('nested')));
+t.ok("the person's own home folder is read when no other is set", passed(type('homehelper', { ...env, GUARDRAILS_HOME: '', HOME: H, USERPROFILE: H })));
+
 const withList = (costlyModels) => ({ ...env, ...withConfig({ costlyModels }) });
 const LISTS = [
   ['a single string', 'opus', 'opus', true],

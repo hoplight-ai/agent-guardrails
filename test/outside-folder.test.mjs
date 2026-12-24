@@ -80,6 +80,9 @@ const TYPED_ALLOW = [
   [`first page of ${D}/scan.pdf`, bash(`convert ${D}/scan.pdf[0] page.png`)],
 ];
 for (const [text, c] of TYPED_ALLOW) t.ok(`typed "${text}" opens ${JSON.stringify(c[1])}`, passed(given(text, c)));
+const BOB = `${D}/Bob's notes.txt`;
+t.ok('an apostrophe written with a backslash still names the file', passed(given(`read ${BOB}`, bash(`cat ${D}/Bob\\'s\\ notes.txt`))));
+t.ok('a backslash does not hide the way out of a typed folder', denied(given(`sort ${D}/receipts`, bash(`cat ${D}/receipts/\\../secret.txt`))));
 
 const compacted = { ...user(`This session is being continued. I looked for ${D}/x.pdf`), isCompactSummary: true };
 t.ok('a path in a compaction summary is not typed', denied(given('', read(`${D}/x.pdf`), [user('hi'), compacted])));
@@ -107,6 +110,14 @@ const MORE_ALLOW = [
   ['Glob', { pattern: 'src/**/*.ts' }], ['Glob', { pattern: '**/*.ts', path: PROJECT }], ['Grep', { pattern: '/Users/sample/Desktop' }],
 ];
 for (const [tool, input] of MORE_ALLOW) t.ok(`allows ${tool} ${JSON.stringify(input)}`, passed(run('outside-folder', call(tool, input), env)));
+
+for (const c of ["cat <<'EOF' | bash\nfind ~ -name '*.pdf'\nEOF", "cat > run.sh <<'EOF'\nfind ~ -name x\nEOF\nbash run.sh", "python3 - <<'EOF'\nimport os\nos.system('ls ~')\nEOF", "cat <<'EOF' | sh\ncd ~\nls\nEOF"]) {
+  t.ok(`a home search inside a here-document is refused: ${JSON.stringify(c)}`, denied(run('outside-folder', call(...bash(c)), env)));
+}
+for (const c of ["cat > notes.md <<'EOF'\nIt takes ~ 5 minutes.\nEOF", "psql <<'EOF'\nselect * from t where name ~ '^a';\nEOF", "ssh host <<'EOF'\nls ~\nEOF"]) {
+  t.ok(`a here-document that names no folder here passes: ${JSON.stringify(c)}`, passed(run('outside-folder', call(...bash(c)), env)));
+}
+t.ok('a cwd that is not text does not switch the guard off', denied(run('outside-folder', { ...call('Bash', { command: 'ls ~/Desktop' }), cwd: 5 }, { ...env, CLAUDE_PROJECT_DIR: undefined })));
 
 // ── A config mistake leaves the guard on ────────────────────────────────────────────────────────
 for (const outsideAllow of ['/Users/sample/Library/Logs/mytool', null, [null, 5, ''], {}, ['Users']]) {

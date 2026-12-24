@@ -12,7 +12,8 @@
 // WHAT IT READS IN A SHELL COMMAND: a protected path, or a folder holding one, named together with
 // something that writes: a redirect, tee, cp, mv, install, ln, rm, chmod, truncate, dd, patch, rsync,
 // touch, sed -i, perl -i or -e, code handed to node, python or ruby on the command line, in a
-// here-document or through a pipe, and the git verbs that rewrite files. The command is read where it
+// here-document or through a pipe, curl -o and -O, wget -O, tar -x with -C, unzip -d, prettier --write,
+// and the git verbs that rewrite files. The command is read where it
 // really runs: past sudo, env and xargs, inside `bash -c "..."`, eval, ( ) and backticks, by its full
 // path (/bin/rm) and across lines joined with a backslash. Paths are resolved from where the command
 // stands, including after a `cd` or `git -C`, with $CLAUDE_PROJECT_DIR, $HOME, $PWD and a leading ~
@@ -30,14 +31,16 @@
 // (`echo "see CLAUDE.md" > notes.txt`). So is a read whose text looks like a write
 // (`awk 'length > 100' CLAUDE.md`, `grep tee CLAUDE.md`). The phrase unlocks it.
 //
-// NOT SEEN: it reads the command as typed. A script file that writes a protected path, run by name,
-// a path built from pieces at run time, a variable other than those above, or a wildcard handed to a
-// redirect or an interpreter is not seen. Nor is a folder that holds a CLAUDE.md further down
-// (`rm -rf docs`), a git command given the whole tree (`git checkout .`), `git clean`, or a name
-// written with [ ], { }, a wildcard folder (`*/*.md`) or a pattern given to find or git.
+// NOT SEEN: it reads the command as typed. A program not listed above that writes a file it is given
+// (`python3 fix.py CLAUDE.md`, `eslint --fix`, `tar -x` or `wget` without the option named above) passes.
+// A script file that writes a protected path, run by name, a path built from pieces at run time, a
+// variable other than those above, or a wildcard handed to a redirect, an interpreter or prettier is
+// not seen. Nor is a folder that holds a CLAUDE.md further down (`rm -rf docs`), a git command given
+// the whole tree (`git checkout .`), `git clean`, or a name written with [ ], { }, a
+// wildcard folder (`*/*.md`) or a pattern given to find or git.
 //
-// The Write and Edit tools are judged by project paths only: `~/.claude/settings.json` outside the
-// project is refused to a shell command and not to them.
+// The Write and Edit tools are judged by project paths, except CLAUDE.md, which is refused anywhere:
+// `~/.claude/settings.json` outside the project is refused to a shell command and not to them.
 //
 // PROTECTED BY DEFAULT (config `protectedPaths`, globs relative to the project):
 //   .claude/settings.json, .claude/settings.local.json, .claude/hooks/**, .claude/guardrails.json,
@@ -174,6 +177,33 @@ const IN_PLACE = /^(-[a-zA-Z]*i|--in-place)/;
 
 const plain = (args) => args.filter((a) => !a.startsWith('-'));
 
+/** The values of an option: short, alone or closing a cluster (`-o F`, `-oF`, `-sLo F`), or long (`--output F`, `--output=F`). */
+function valuesOf(args, letter, long) {
+  const cluster = new RegExp(`^-[a-zA-Z#]*?${letter}(.*)$`);
+  return args.flatMap((a, i) => {
+    if (a === long) return [args[i + 1]];
+    if (a.startsWith(`${long}=`)) return [a.slice(long.length + 1)];
+    const m = a.startsWith('--') ? null : cluster.exec(a);
+    return m ? [m[1] || args[i + 1]] : [];
+  });
+}
+
+/** The files a download, an unpacker or prettier is told to write. */
+function filled(name, args) {
+  if (name === 'curl') {
+    const to = valuesOf(args, 'o', '--output');
+    if (args.some((a) => /^(-[fsSLkgivIjNRJ#0-9]*O|--remote-name)/.test(a))) to.push(...args.map((a) => a.split(/[?#]/)[0]).filter((a) => /[^/]\/[^/]+$/.test(a)).map((a) => path.posix.basename(a)));
+    const dir = valuesOf(args, '(?!)', '--output-dir').at(-1);
+    return dir ? to.filter(Boolean).map((f) => path.isAbsolute(f) ? f : path.join(dir, f)) : to;
+  }
+  if (name === 'wget') return valuesOf(args, 'O', '--output-document');
+  if (name === 'tar') return /^-?[a-eg-zA-Z]*x/.test(args[0] ?? '') || args.some((a) => /^(-[a-eg-zA-Z]*x|--extract$|--get$)/.test(a)) ? valuesOf(args, 'C', '--directory') : [];
+  if (name === 'unzip') return args.some((a) => /^-[a-ce-zA-Z]*[lptvzZ]/.test(a)) ? [] : valuesOf(args, 'd', '--d');
+  const words = [name, ...args];
+  const at = /^(prettier|npx|bunx|pnpm|yarn|npm|bun)$/.test(name) ? words.findIndex((w) => /^prettier(@|$)/.test(path.basename(w))) : -1;
+  return at >= 0 && words.some((w) => /^(-w|--write)$/.test(w)) ? plain(words.slice(at + 1)) : [];
+}
+
 /** The words one command writes to, when its name and options say so. */
 function writtenBy({ name, args, redirects }) {
   const to = redirects.filter((r) => r.target && r.op.includes('>') && !(r.op === '>&' && /^(\d+-?|-)$/.test(r.target.text))).map((r) => r.target.text);
@@ -183,12 +213,16 @@ function writtenBy({ name, args, redirects }) {
     const long = args.find((a) => a.startsWith('--target-directory='));
     to.push(t >= 0 ? args[t + 1] : long ? long.slice(long.indexOf('=') + 1) : plain(args).at(-1));
   }
+  to.push(...filled(name, args));
   if (name === 'dd') to.push(...args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3)));
   if (/^(sed|perl|ruby)$/.test(name) && args.some((a) => IN_PLACE.test(a))) to.push(...plain(args));
   if (name === 'git') {
     const [verb, ...rest] = args.slice(Math.max(gitVerbAt(args), 0));
     const unstage = verb === 'restore' && rest.some((a) => /^(-S|--staged)$/.test(a)) && !rest.some((a) => /^(-W|--worktree)$/.test(a));
-    if (/^(checkout|restore|stash|mv|rm)$/.test(verb) && !unstage && !(verb === 'stash' && /^(list|show)$/.test(rest[0]))) to.push(...plain(rest));
+    // The word after these names a branch or is a message, not a file.
+    const label = { checkout: /^(-b|-B|--orphan)$/, stash: /^(-m|--message)$/ }[verb];
+    const files = rest.filter((a, k) => !label?.test(rest[k - 1] ?? ''));
+    if (/^(checkout|restore|stash|mv|rm)$/.test(verb) && !unstage && !(verb === 'stash' && /^(list|show)$/.test(rest[0]))) to.push(...plain(files));
   }
   return to.filter(Boolean);
 }
@@ -196,6 +230,7 @@ function writtenBy({ name, args, redirects }) {
 /** The words that may be written: code handed to an interpreter, and what a pipe feeds to one or to `xargs rm`. */
 function maybeWritten(commands, i) {
   const { name, args, piped } = commands[i];
+  if (name === 'node' && args.some((a) => /^(-c|--check|-v|--version)$/.test(a))) return []; // these run no code
   const runs = INTERPRETER.test(name);
   const code = runs && args.some((a) => CODE_FLAG.test(a));
   const words = code ? pathWords(args.join(' ')) : [];
@@ -341,6 +376,7 @@ export function target(input, project, list) {
 runGuard(import.meta.url, () => {
   const input = readInput();
   if (!input) return;
+  if (typeof input.cwd !== 'string') delete input.cwd; // a crash here would let the call through
   const cfg = config(input, { rulebookPhrase: '', protectedPaths: DEFAULT_PROTECTED });
   const hit = target(input, projectDir(input), cfg.protectedPaths);
   if (!hit) return;

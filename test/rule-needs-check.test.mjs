@@ -52,6 +52,10 @@ const PAST = ['Never got a reply from the server.', 'The agent never replied to 
 for (const r of PAST) t.ok(`what happened passes: ${r}`, passed(claude(`# Notes\n\n${r}\n`)));
 const STILL = ['Never proceed without approval.', 'Every commit is always signed.', 'Always embed the logo.', 'Never seed the live database.', 'Never committed secrets, please.', 'An agent never exceeds its scope.', '- Setup\n\n    Never push to main.'];
 for (const r of STILL) t.ok(`an order that looks like the past is refused: ${JSON.stringify(r)}`, denied(claude(`${r}\n`)));
+for (const r of ['- Secrets: never committed', '- Commits: always signed, never amended', '- API keys: never hardcoded, always read from the environment', '| Production data | never copied to a laptop |', '- never merged without review', 'All commits always signed.']) {
+  t.ok(`an order written with a past form is refused: ${r}`, denied(claude(`# Rules\n\n${r}\n`)));
+}
+for (const r of ['- The agent never committed the cache.', '- Queue: never drained.', 'The commit was never merged into the release.']) t.ok(`a record beside those passes: ${r}`, passed(claude(`# Notes\n\n${r}\n`)));
 
 fs.writeFileSync(path.join(TMP, 'hooks', 'b.mjs'), '// a check\n');
 fs.symlinkSync(path.join(TMP, 'hooks', 'b.mjs'), path.join(TMP, 'hooks', 'link.mjs'));
@@ -80,6 +84,7 @@ for (const f of ['/Users/sample/.claude/agents/reviewer.md', '/Users/sample/.cla
 }
 for (const f of ['docs/claude.md', 'docs/agents.md']) t.ok(`not watched: ${f}`, passed(run('rule-needs-check', write(f, 'Never push.\n'))));
 for (const v of ['CLAUDE.md', null]) t.ok(`ruleFiles as ${JSON.stringify(v)} still watches`, denied(run('rule-needs-check', write('CLAUDE.md', 'Never push.\n'), withConfig({ ruleFiles: v }))));
+t.ok('a cwd that is not text does not switch the guard off', denied(run('rule-needs-check', { ...write('CLAUDE.md', 'Never push.\n'), cwd: 5 }, { CLAUDE_PROJECT_DIR: undefined })));
 {
   const began = Date.now();
   claude(`x${' '.repeat(100000)}y\n`);

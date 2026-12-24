@@ -106,6 +106,7 @@ t.ok('a helper whose prompt came wrapped as an agent message writes freely', pas
 for (const readOnlyMarker of [null, ['READ-ONLY:', 'RO:'], 7]) t.ok(`a marker of the wrong type falls back to the default: ${JSON.stringify(readOnlyMarker)}`, denied(run('readonly-agent', call('Write', write), withConfig({ readOnlyMarker }))));
 t.ok('a blank marker does not hold every helper', passed(run('readonly-agent', call('Write', write, rw), withConfig({ readOnlyMarker: ' ' }))));
 t.ok('one agent type written as a plain string counts', denied(run('readonly-agent', { ...call('Edit', {}, rw), agent_type: 'reader', agent_id: 'x' }, withConfig({ readOnlyAgents: 'reader' }))));
+t.ok('a cwd that is not text does not switch the guard off', denied(run('readonly-agent', { ...call('Write', write), cwd: 5 }, { CLAUDE_PROJECT_DIR: undefined, GUARDRAILS_CONFIG: undefined })));
 
 for (const [what, command] of [['escaped quotes', `echo "${'\\"'.repeat(50000)}`], ['awk quotes', `awk '${'print "\\"'.repeat(11000)}' a`], ['awk patterns', `awk '${'(/[a'.repeat(25000)}' a`], ['sed brackets', `sed 's/${'['.repeat(100000)}/b/' a`]]) {
   const began = Date.now();

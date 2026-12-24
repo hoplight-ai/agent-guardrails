@@ -18,8 +18,8 @@
 // before it was switched on. done-unproven fired on 3.3% of turns and agreed-unchecked on none in
 // that sample; it stays because the opening it catches was the commonest one before the check.
 //
-// WHAT COUNTS AS A CHECK: any command that is not housekeeping (git's own commands, ls, cd, echo and
-// the like), wherever it stands in the line, and any tool that looks something up. What it printed is
+// WHAT COUNTS AS A CHECK: any command that is not housekeeping (git's own commands but for grep and
+// bisect, opening or merging a pull request, an install, ls, cd, echo and the like), wherever it stands in the line, and any tool that looks something up. What it printed is
 // not read, so a failing test counts too.
 //
 // NOT SEEN: a file written through the shell (cat >, tee, a script), except by sed -i or perl -i; a
@@ -41,8 +41,9 @@ const PROOF_TOOL = /^(Agent|Task|WebFetch|Read|Grep)$|browser|execute_sql|get_\w
 const PUSH_CMD = /^npm (\S+ )*run deploy\b|^\S+ (\S+ )*db push\b|^kubectl (\S+ )*apply\b|^terraform (\S+ )*apply\b/;
 const IN_PLACE = /^sed (\S+ )*(-[nErsuz]*i|--in-place)|^perl (\S+ )*-[0-9aFlnpswW]*i/;
 const NAMES_ONLY = /^(echo|printf|grep|rg)$/;
-const GIT_QUIET = /^(add|commit|status|log|diff|show|stash|branch|checkout|switch|fetch|pull|push|merge|rebase|reset|restore|tag|config|remote)$/;
-const QUIET = /^(|ls|pwd|echo|printf|cd|mkdir|touch|cp|mv|rm|chmod|true|false|:|sleep|wait|export|set|source|eval|for|done|fi|case|esac)$/;
+const GIT_CHECKS = /^(grep|bisect)$/;
+const NO_CHECK = /^gh (pr|issue|release) (create|merge|edit|close|comment|ready|review)\b|^(npm|pnpm|yarn|bun|pip3?) (i|ci|install|add)\b/;
+const QUIET = /^(|ls|pwd|echo|printf|cd|mkdir|touch|cp|mv|rm|chmod|true|false|:|sleep|wait|export|set|source|eval|for|done|fi|case|esac|break|continue|exit|unset|clear|date|which|test|\[|\[\[|kill|pkill|ln|tar|unzip)$/;
 const SHELL = /^(ba|z|da|k)?sh$/;
 
 const gitVerb = (c) => (c.name === 'git' ? c.args[gitVerbAt(c.args)] ?? '' : null);
@@ -55,7 +56,8 @@ function changes(c) {
   return gitVerb(c) === 'push' || PUSH_CMD.test(line) || IN_PLACE.test(line);
 }
 function proves(c) {
-  if (c.piped || changes(c) || QUIET.test(c.name) || GIT_QUIET.test(gitVerb(c) ?? '-')) return false;
+  if (c.piped || changes(c) || QUIET.test(c.name) || NO_CHECK.test([c.name, ...c.args].join(' '))) return false;
+  if (c.name === 'git' && !GIT_CHECKS.test(gitVerb(c))) return false;
   if (c.name === 'cat' && !c.args.length) return false;
   // A shell handed its commands as text proves what those commands prove; they are in the list too.
   return !(SHELL.test(c.name) && (!c.args.length || c.args.some((a) => /^-[a-z]*c[a-z]*$/.test(a))));
@@ -75,9 +77,19 @@ function read(e) {
 
 const CLAIM = /\b(is|are|now|it's|they're|that's|all)\s+(now\s+)?(live|fixed|deployed|shipped|done|working|in production)\b|\b(has|have) been (live|fixed|deployed|shipped)\b|^\W*(fixed|deployed|shipped|done)\b/i;
 const NOT_A_CLAIM = /\b(not|nothing|never|isn't|aren't|unverified|unproven|untested|until|once|when|if|whether|before|after (it|that|this)('s| is))\b/i;
-// Said anywhere on the line, this is the honest report the guard asks for.
-const HONEST = /\bun(verified|proven|tested)\b|(\b(not|nothing|never|cannot|unable)\b|n't\b)[^.;]{0,30}\b(run|ran|test(ed)?|verif(y|ied)|check(ed)?|proven?|confirm(ed)?)\b|\b(no|without)\b[^.;]{0,30}\b(run|ran|tested|verified|checked)\b/i;
-const AGREE = /^\W*(yes\W+)?(you('| a)re\s+(absolutely |completely |totally |quite )?right\b|(good|great|fair|nice) (catch|point|call)\b|exactly right\b|(agreed|exactly|fair enough)(?=[*_]*(\s*[.,!:;—–]|\s+-\s|\s*$)))/i;
+// Said anywhere on the line, this is the honest report the guard asks for: the agent saying what it did
+// not run, or that nothing was run. "The job doesn't run twice" describes the work and is not one.
+const RAN = String.raw`(run|ran|running|test(ed|ing)?|verif(y|ied|ying)|check(ed|ing)?|prov(e|ed|en|ing)|confirm(ed|ing)?)\b`;
+const HONEST = new RegExp([
+  String.raw`\bun(verified|proven|tested)\b`,
+  String.raw`\b(i|we)( have| did| could| was| am|'ve|'m)( not| never| unable)( yet| been| able| to| get| \w+ly)* ${RAN}`,
+  String.raw`\b(i|we) (haven't|didn't|couldn't|wasn't|can't|cannot|never)( yet| been| able| to| get| \w+ly)* ${RAN}`,
+  String.raw`(\bnot|n't|\bnever)( yet| been)* (tested|verified|proven|confirmed)\b`,
+  String.raw`\b(no|nothing|none)( \w+){0,2} (was|were|has been|have been|is) (run|tested|verified|checked)\b`,
+  String.raw`\btests? (was|were|has|have)( not|n't)( yet| been)* run\b`,
+  String.raw`\bwithout (running|testing|checking|verifying)\b`,
+].join('|'), 'i');
+const AGREE = /^\W*(yes\W+)?(you('| a)re\s+(absolutely |completely |totally |quite )?right\b|(good|great|fair|nice) (catch|point|call)\b|exactly right\b|agreed(?= (on|that|and)\b| \()|fair enough(?= i\b)|(agreed|exactly|fair enough)(?=[*_]*(\s*[.,!:;—–]|\s+-\s|\s*$)))/i;
 
 const said = (line) => bare(line).replace(/’/g, "'");
 const claims = (line) => !HONEST.test(said(line)) && sentences(said(line)).some((x) => CLAIM.test(x) && !NOT_A_CLAIM.test(x));

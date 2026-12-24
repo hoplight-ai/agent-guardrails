@@ -21,6 +21,11 @@ t.ok('an unattributed quote is not judged', passed(run('quote-is-real', write('T
 t.ok('a two-word quote is not judged', passed(run('quote-is-real', write('User: "go ahead"'))));
 t.ok('an Edit is read', denied(run('quote-is-real', { tool_name: 'Edit', tool_input: { new_string: 'Asked: "invented words go here"' }, transcript_path: tp })));
 t.ok('a helper prompt is read', denied(run('quote-is-real', { tool_name: 'Agent', tool_input: { prompt: 'User asked. Asked: "invented words go here"' }, transcript_path: tp })));
+t.ok('a Task prompt is read', denied(run('quote-is-real', { tool_name: 'Task', tool_input: { prompt: 'Asked: "invented words go here"' }, transcript_path: tp })));
+const multi = (edits) => run('quote-is-real', { tool_name: 'MultiEdit', tool_input: { file_path: 'brief.md', edits }, transcript_path: tp });
+t.ok('every edit of a MultiEdit is read', denied(multi([{ new_string: 'fine' }, { new_string: 'Asked: "invented words go here"' }])));
+t.ok('a MultiEdit with a real quote passes', passed(multi([{ new_string: 'Asked: "make the export faster"' }])));
+t.ok('a single edit not in a list is read', denied(multi({ new_string: 'Asked: "invented words go here"' })));
 t.ok('configured labels are read', denied(run('quote-is-real', write('Owner, 2026-02-01: "invented words go here"'), withConfig({ quoteLabels: ['Owner'] }))));
 t.ok('an unreadable transcript is refused', denied(run('quote-is-real', { tool_name: 'Write', tool_input: { content: 'User: "make the export faster"' }, transcript_path: '/nonexistent.jsonl' })));
 const said = transcript([

@@ -21,7 +21,8 @@
 // on its own. It judges what the agent types. It does not see a shell search that starts above the
 // home folder (`find /Users`, `find /`), a wildcard in place of the user name, `~name`, or a folder
 // glued to a short flag (`tar -C/path`). It does not see a lone ~ inside a longer quoted text that is
-// not handed to a shell by name (`watch "ls ~"`). It cannot tell a mention from a use: a personal
+// not handed to a shell by name (`watch "ls ~"`), or in a here-document unless a command such as ls,
+// find or cd stands before it on the line. It cannot tell a mention from a use: a personal
 // folder named in a search pattern, or in a here-document that writes a file, is refused. Commit and pull request
 // text is not. It reads a typed path as permission even when the sentence says to stay out. When the
 // project is the home folder itself, everything in it is the project and nothing is refused.
@@ -97,6 +98,8 @@ function plain(command, home) {
 }
 
 const LONE = /^(?:~|\.\.?)$/;
+// The same, handed to a command that reads or fills a folder, inside text that is not split into shell words.
+const LONE_IN_TEXT = /(?:^|[\s;&|("'`])(?:ls|cd|find|fd|du|tree|grep|rg|cp|mv|rm|rsync|tar|zip|open)\s(?:[^\n;&|]*\s)?(~|\.\.)(?=[\s;&|)"'`]|$)/gm;
 // A volume mount or a name with a line number: the folder is the part before the colon.
 const beforeColon = (w) => (/^(?:[/~]|\$\{?(?:HOME|PWD)\b)/.test(w) ? w.split(':')[0] : w);
 
@@ -110,6 +113,8 @@ function commandPaths(text, home, cwd) {
   // awk or SQL operator, or prose, unless it has quotes of its own (`readdirSync('..')`).
   const lone = new Set(shell.filter((w) => !/\s/.test(w)).flatMap((w) => w.split(/[=,:(){}]/)));
   for (const m of text.matchAll(/(["'])(~|\.\.?)\\?\1/g)) lone.add(m[2]);
+  // A here-document may be run by a shell or a script; what ssh is handed runs on another machine.
+  for (const c of commandsIn(text)) if (c.name !== 'ssh') for (const h of c.heredocs) for (const m of h.matchAll(LONE_IN_TEXT)) lone.add(m[1]);
   const words = pathWords(text);
   const inner = words.filter((w) => /["']/.test(w)).flatMap(pathWords);
   const resolve = (list) => list.map((w) => expand(beforeColon(w), home, cwd)).filter(Boolean);
@@ -142,7 +147,8 @@ export function verdict(input, typed, cfg, home = os.homedir()) {
   if (!hits.length) return null;
   const typedList = typedPaths(typed, home, opts);
   const messages = typed.map((m) => m.replace(/\\(.)/g, '$1').replace(/(^|[\s"'`@(])(?:~|\$HOME|\$\{HOME\})(?=\/)/g, (_, a) => a + home).toLowerCase());
-  const isNamed = (p) => named(p, typedList, messages);
+  // A backslash before a character is the shell's (`Bob\'s\ notes.txt`); without it, `\..` is a way out.
+  const isNamed = (p) => named(p.includes('\\') ? path.posix.normalize(p.replace(/\\(.)/g, '$1')) : p, typedList, messages);
   // Splitting on spaces leaves the first piece of `My brief.docx`. A piece of a named path is not a path.
   let whole = null;
   const isPiece = (p) => {
@@ -157,6 +163,7 @@ export function verdict(input, typed, cfg, home = os.homedir()) {
 runGuard(import.meta.url, () => {
   const input = readInput();
   if (!input) return;
+  if (typeof input.cwd !== 'string') delete input.cwd; // a crash here would let the call through
   const cfg = config(input, { outsideAllow: [] });
   const transcript = input.transcript_path ? readText(input.transcript_path) : '';
   const home = process.env.GUARDRAILS_HOME || os.homedir();

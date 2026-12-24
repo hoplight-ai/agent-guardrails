@@ -37,6 +37,13 @@ for (const p of ['Fix it.\nTouches:\nThen run the tests.', 'Touches:\n\nRefactor
   t.ok(`an empty Touches line does not take its files from the next line: ${JSON.stringify(p)}`, denied(run('builder-scope', start(p))));
 }
 for (const p of ['Touches:\n- src/a.js', 'Touches:\r\n* `src/a.js`\r\n']) t.ok(`a list under the label is a scope: ${JSON.stringify(p)}`, passed(run('builder-scope', start(p))));
+for (const p of ['Touches:\n1. src/a.js\n2. src/b.js', 'Touches:\n1) src/a.js', 'Touches:\n• src/a.js']) t.ok(`a numbered or dotted list is a scope: ${JSON.stringify(p)}`, passed(run('builder-scope', start(p))));
+for (const [what, scope] of [['thousands of brace groups', '{a,b}'.repeat(3800)], ['brace groups that multiply', '{a,b,c,d}'.repeat(8)], ['a huge list after some groups', `${'{a,b}'.repeat(9)}{${'x,'.repeat(9000)}x}`]]) {
+  const began = Date.now();
+  t.ok(`${what}: refused at the start`, denied(run('builder-scope', start(`Touches: ${scope}`))));
+  t.ok(`${what}: the write is refused`, denied(run('builder-scope', write('src/a.js', transcript([prompt(`Touches: ${scope}`)], { helper: true })))));
+  t.ok(`${what}: read quickly`, Date.now() - began < 4000);
+}
 
 const SCOPES = [
   // [what, the prompt, writes that pass, writes that are refused]
@@ -46,6 +53,7 @@ const SCOPES = [
   ['a bare word is not a folder', 'Touches: src/a.js, leave test alone', ['src/a.js'], ['test/b.js']],
   ['a lone slash covers nothing', 'Touches: src/a.js / test', ['src/a.js'], ['/etc/x', 'test/b.js']],
   ['braces', 'Touches: src/{a,b}.js, lib/**/*.{ts,tsx}', ['src/a.js', 'src/b.js', 'lib/x/y.tsx'], ['src/c.js', 'lib/x/y.js']],
+  ['a numbered list', 'Touches:\n1. src/a.js\n2. src/b.js', ['src/a.js', 'src/b.js'], ['src/c.js']],
   ['an unclosed brace', 'Touches: src/{a, src/b.js', ['src/b.js'], ['src/a.js']],
   ['absolute globs', 'Touches: /work/proj/src/**, /work/proj/README.md', ['src/a.js', 'README.md'], ['package.json', '/etc/x.js']],
   ['the whole project as an absolute glob', 'Touches: /work/proj/**', ['src/a.js'], ['/etc/x.js']],
@@ -59,6 +67,7 @@ for (const [what, text, yes, no] of SCOPES) {
   for (const f of yes) t.ok(`${what}: ${f} passes`, passed(go(f)));
   for (const f of no) t.ok(`${what}: ${f} is refused`, denied(go(f)));
 }
+t.ok('a cwd that is not text does not switch the guard off', denied(run('builder-scope', { ...write('src/billing/total.js'), cwd: 5 }, { CLAUDE_PROJECT_DIR: undefined })));
 for (const key of ['touchesLabel', 'readOnlyMarker']) t.ok(`${key} set to null falls back to the default`, denied(run('builder-scope', start('Fix it.'), withConfig({ [key]: null }))));
 {
   const began = Date.now();

@@ -48,6 +48,15 @@ table('a push with nothing run after it is a change', blocked, [
   'git -C app push origin main', 'git -c http.version=HTTP/1.1 push', 'npm test && git push', 'git push && sleep 5', 'bash -c "git push"', 'npx vercel --prod', 'npx supabase db push', 'kubectl -n web apply -f app.yml', 'npm run deploy'].map((c) => [c, bash(c), 'It is live.']));
 table('an edit made with sed or perl is a change', blocked, ["sed -i 's/a/b/' src/total.js", "sed -Ei.bak 's/a/b/' src/total.js", "perl -pi -e 's/a/b/' src/total.js"].map((c) => [c, bash(c), 'Fixed.']));
 table('naming a push is not one', passed, ['grep -rn "git push" README.md', 'echo git push', 'sed -n 1,20p src/total.js', 'git stash push'].map((c) => [c, bash(c), 'Done.']));
+const chained = ['gh pr create --fill', 'gh pr merge 3 --squash', 'git rev-parse --short HEAD', 'git describe', 'git ls-files', 'npm install', 'pnpm i', 'pip install -r requirements.txt', 'date', 'which node', 'kill 3', 'pkill node', 'exit 0', 'clear', 'unset X', '[ -f a.js ]', 'test -f a.js', 'ln -s a b', 'tar xf a.tgz', 'unzip a.zip'];
+table('what is chained after a commit is not proof when it checks nothing', blocked, chained.map((c) => [c, [...edited, ...bash(`git add -A && git commit -m x && ${c}`)], 'Fixed.']));
+table('what is chained after a push is not proof when it checks nothing', blocked, ['git push -u origin b && gh pr create --fill', 'git push origin main && date', 'for i in 1 2 3; do git push && break; sleep 5; done'].map((c) => [c, bash(c), 'It is live.']));
+table('a real check chained after a commit is proof', passed, ['npm test', 'npm run build', 'pnpm test', 'git grep -n total', 'gh pr checks 3', 'gh run watch', 'node a.test.mjs', 'cat a.js'].map((c) => [c, [...edited, ...bash(`git commit -am x && ${c}`)], 'Fixed.']));
+table('a negative that describes the work is not an admission', blocked, afterEdit([
+  "Fixed. The job doesn't run twice any more.", "Done. You don't need to run anything.", 'Fixed, no need to run anything on your side.', "Fixed. The nightly job didn't run because of a typo.", 'Fixed. Orders without a verified address are now held.', "Done. The button can't be checked twice."]));
+table('an admission in other words is honest', passed, afterEdit([
+  'Fixed, not tested.', 'Fixed. It has not been tested yet.', "Fixed. I wasn't able to run the tests.", 'Fixed. I was unable to verify it.', "Done. We haven't run it yet.", 'Fixed. The tests have not been run.', 'Done, without running the tests.', "Fixed. I didn't actually check it.", 'Fixed. I have not yet been able to run the tests.']));
+t.ok('a terraform apply is a change', blocked(turn(bash('terraform apply -auto-approve'), 'It is live.')));
 t.ok('reading the deploy log is a check, not a deploy', passed(turn(bash('git push', 'vercel logs my-deploy-abc.vercel.app'), 'It is live.')));
 
 const tool = (name) => [use(name, {}, 'm1'), result('ok', 'm1')];
@@ -57,7 +66,10 @@ for (const name of ['mcp__host__get_deployment', 'mcp__host__list_deployments', 
 }
 for (const name of ['mcp__host__create_deployment', 'mcp__host__deploy_to_vercel']) t.ok(`making a deployment is a change: ${name}`, blocked(turn(tool(name), 'It is live.')));
 
-table('agreeing with nothing looked up is sent back', blocked, ["Yes, you're right.", 'Yes — you are right, that is off.', '**Exactly.** It is off.', 'Exactly, it is off.', 'Fair enough: it is off.', 'Agreed'].map((r) => [r, [], r]));
+t.ok('a migration is a change', blocked(turn(tool('mcp__db__apply_migration'), 'It is live.')));
+for (const name of ['mcp__db__execute_sql', 'mcp__browser__navigate']) t.ok(`a query or a look in the browser is proof: ${name}`, passed(turn([...edited, ...tool(name)], 'Fixed.')));
+
+table('agreeing with nothing looked up is sent back', blocked, ['Agreed on both counts.', 'Agreed that it is wrong.', 'Agreed and noted.', 'Agreed (it is off).', "Fair enough I'll change it.", "Yes, you're right.", 'Yes — you are right, that is off.', '**Exactly.** It is off.', 'Exactly, it is off.', 'Fair enough: it is off.', 'Agreed'].map((r) => [r, [], r]));
 table('an answer that starts like agreement passes', passed, ['Exactly three files use it.', 'Agreed-upon limits are 5 MB.', 'Fair enough to ask: it runs nightly.', 'Yes, it runs nightly.'].map((r) => [r, [], r]));
 t.ok('updating the task list is not looking something up', blocked(turn(tool('TaskUpdate'), "You're right.")));
 t.ok('reading a background task is looking something up', passed(turn(tool('TaskOutput'), "You're right.")));

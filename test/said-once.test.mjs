@@ -50,6 +50,13 @@ t.ok('word endings do not hide a repeat', /pricing page/.test(held(user('tidy'),
 t.ok('a question followed by a sentence is still a question', /earlier turn.*nightly/.test(held(user('go'), asst(`Done. ${Q} I can do either.`), user('fix the header'), asst(`Header fixed. ${Q} I can do either.`))));
 t.ok('a question in bold is still a question', /earlier turn.*nightly/.test(held(user('go'), asst(`Done.\n**${Q}**`), user('fix the header'), asst(`Header fixed.\n**${Q}**`))));
 
+const asked = (later, ...between) => held(user('go'), asst(`Done. ${Q}`), ...between, user('fix the header'), asst(`Header fixed. ${later}`));
+t.ok('a question that shares some words is not a repeat', asked('Should the nightly export also run on weekends for the finance team?') === '');
+t.ok('a short question is too little to call a repeat', held(user('go'), asst('Done. Should the export run?'), user('next'), asst('Fixed. Should the export run?')) === '');
+t.ok('a question asked three turns back is a repeat', /earlier turn.*nightly/.test(asked(Q, user('a'), asst('One.'), user('b'), asst('Two.'))));
+t.ok('a question asked four turns back is not seen', asked(Q, user('a'), asst('One.'), user('b'), asst('Two.'), user('c'), asst('Three.')) === '');
+t.ok('a question a helper asked is not the agent asking twice', held(user('go'), { ...asst(Q), isSidechain: true }, asst('Done.'), user('next'), asst(`Fixed. ${Q}`)) === '');
+
 const LOG = 'The deploy failed because the database password variable is missing from the production settings.';
 t.ok('a line shown only in a code block is not a repeat', held(user('go'), asst(LOG), ...step, asst(`Here is the text for your host:\n\`\`\`\n${LOG}\n\`\`\``)) === '');
 t.ok('a line shown only in a blockquote is not a repeat', held(user('go'), asst(LOG), ...step, asst(`Quoting the log:\n> ${LOG}\nAdded it.`)) === '');

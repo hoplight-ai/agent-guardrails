@@ -226,6 +226,7 @@ export function verdict(input, transcriptText, cfg) {
 runGuard(import.meta.url, () => {
   const input = readInput();
   if (!input) return;
+  if (typeof input.cwd !== 'string') delete input.cwd; // a crash here would let the call through
   const cfg = config(input, { readOnlyMarker: MARKER, readOnlyAgents: [] });
   // The helper's own transcript opens with its task prompt; the parent's would show the person's first message instead.
   const own = isHelper(input) ? helperTranscriptPath(input) : null;

@@ -14,6 +14,7 @@
 //
 // READING IS NOT RUNNING: a command made only of readers (`cat`, `grep`, `git diff`, `node --check`)
 // passes. One other program in it, or a `$( )`, and every script file named is taken as run.
+// A test that swaps the paid client for a stand-in is refused too: the guard follows its imports.
 //
 // CONFIG: `paidPatterns`, extra regular expressions (as strings) for services you pay for; one that
 // does not compile is matched letter for letter. `freeHosts`, hosts that look paid but are not (a
@@ -31,6 +32,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { isBuiltin } from 'node:module';
 import { readInput, readText, typedPhrase, config, regexOf, deny, log, runGuard, projectDir } from './lib/io.mjs';
 import { commandsIn, parseShell, stripMessages } from './lib/shell.mjs';
 
@@ -48,6 +50,10 @@ export const PAID = [
 ];
 const JS_NETWORK = /\bfetch\s*\(|(?:from|require\s*\(|import)\s*['"](?:node:)?(?:https?|http2|net|tls)['"]|['"](?:axios|undici|node-fetch|got|ky|openai)['"]/;
 const PY_NETWORK = /(?:^|;)[ \t]*(?:import|from)\s+(?:[\w.]+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*)*(?:requests|httpx|aiohttp|openai|anthropic|urllib\.request|urllib\s+import\s+request)\b/m;
+// Every import and require: the name when it is written out, nothing when it is worked out as it runs.
+const JS_IMPORT = /\b(?:from\s*|import\s*|(?:import|require)\s*\(\s*)['"]([^'"]+)['"]|\b(?:import|require)\s*\(\s*(?!['"\s)])/g;
+/** Whether inline JavaScript can hold a paid client: it reaches the network or loads more than Node's own modules. */
+const loadsClient = (text) => JS_NETWORK.test(text) || [...text.matchAll(JS_IMPORT)].some((m) => !isBuiltin(m[1] ?? ''));
 const FETCHER = /\b(?:curl|wget)\b/;
 const reachesNetwork = (text) => JS_NETWORK.test(text) || FETCHER.test(text) || PY_NETWORK.test(text);
 const PAID_TOOL = /__(buy_\w+|create_project|create_branch|restore_project)$/;
@@ -74,6 +80,8 @@ function resolveRel(from, spec) {
 
 const READERS = new Set(['cat', 'head', 'tail', 'grep', 'rg', 'wc', 'ls', 'stat', 'diff', 'rm', 'cp', 'mv', 'chmod', 'echo', 'cd']);
 const GIT_READERS = new Set(['add', 'diff', 'log', 'show', 'status', 'commit']);
+// Python checkers that never load the code they check. mypy and flake8 can load plugins, so they are not here.
+const PY_CHECKERS = new Set(['ruff', 'black', 'isort', 'pyright']);
 // Options that make a checker or a search load or run the file they name.
 const LOADS = /^(?:-[cf]|--(?:config|format|parser|plugin|rulesdir|resolve-plugins-relative-to|pre)(?:=.*)?)$/;
 
@@ -83,7 +91,8 @@ function reads([name, ...args]) {
   if (name === 'eslint' || name === 'prettier') return !args.some((a) => LOADS.test(a));
   if (name === 'git') return GIT_READERS.has(args[args[0] === '-C' ? 2 : 0]);
   if (name === 'node') return args[0] === '--check' && !args.slice(1).some((a) => a.startsWith('-'));
-  if (/^python[\d.]*$/.test(name)) return args[0] === '-m' && args[1] === 'py_compile';
+  if (/^python[\d.]*$/.test(name)) return args[0] === '-m' && (args[1] === 'py_compile' || PY_CHECKERS.has(args[1]));
+  if (PY_CHECKERS.has(name)) return true;
   return READERS.has(name) && !(name === 'rg' && args.some((a) => LOADS.test(a) && a.startsWith('--pre')));
 }
 
@@ -252,9 +261,9 @@ export function paidIn(run, cfg) {
   }
   for (const { text, py } of run.code) {
     // Inline code often only asks which version of a package is installed, or edits a file that holds
-    // a paid call as text. So the package name alone does not count, and Python must import a client.
+    // a paid call as text. So the package name alone does not count, and the code must load a client.
     const code = text.replaceAll('@anthropic-ai/sdk', '');
-    const p = !isFree(text) && list.find((x) => names(x, code) && (py ? PY_NETWORK.test(code) : x.kind === 'call' || JS_NETWORK.test(code)));
+    const p = !isFree(text) && list.find((x) => names(x, code) && (py ? PY_NETWORK.test(code) : x.kind === 'call' ? loadsClient(text) : JS_NETWORK.test(code)));
     if (p) return { label: p.label, file: null };
   }
   for (const line of run.lines) {
@@ -284,6 +293,7 @@ export function verdict(input, transcriptText, cfg) {
 runGuard(import.meta.url, () => {
   const input = readInput();
   if (!input) return;
+  if (typeof input.cwd !== 'string') delete input.cwd; // a folder that is not text would crash the guard
   const cfg = config(input, { spendPhrase: '$', paidPatterns: [], freeHosts: [] });
   const transcript = input.transcript_path ? readText(input.transcript_path) : null;
   const reason = verdict(input, transcript, cfg);

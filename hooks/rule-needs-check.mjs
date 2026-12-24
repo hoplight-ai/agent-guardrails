@@ -18,11 +18,12 @@
 // HOW A RULE IS RECOGNISED: a fixed list of markers, read clause by clause, with no model call. A
 // flat word list ("never", "always", "must") refused most plain records, because a measurement note
 // says "the key never worked" as readily as a rule says "never do this". The markers count only
-// where the clause gives an order, so "never reached" and "always saw" are read as the past. Fenced
+// where the clause gives an order, so "never reached" and "always saw" are read as the past, but
+// "Secrets: never committed" and "All commits always signed" (a short list of verbs) as orders. Fenced
 // code blocks and quoted lines are never read.
 //
 // WHAT IT GETS WRONG: a few plain records still read as orders ("the session cannot be resumed",
-// "Always slow on big accounts", "Never worked on staging" at the start of a line). A code block made
+// "Status: never merged", "Always slow on big accounts", "Never worked on staging" at the start of a line). A code block made
 // by indenting is read like any other text.
 //
 // WHAT IT DOES NOT DO: it proves the named check exists. It does not read the check or know whether
@@ -52,6 +53,8 @@ export const MARKERS = [
 // "never" or "always" straight before a past verb tells what happened. At the start of a sentence only
 // verbs that cannot be read as an order count ("Never got", not "Never committed secrets, please").
 const PAST = /(?<!\b(?:is|are|be)\s)\b(?:(?:[Nn]ever|[Aa]lways)(?=\s+(?:got|ran|saw|was|were|had|did|made)\b)|(?:never|always)(?=\s+(?!embed\b|shed\b)\w*[^\We]ed\b))/g;
+// The same words are an order when a clause opens with them, or with "all commits" and the like before them.
+const POLICY = /^(?:[\s>*_#\d.)+-]|\[[ x]\])*(?:(?:all|every|each)\s+[\w-]+\s+)?(?:never|always)\s+(?:committed|hardcoded|merged|pushed|logged|stored|copied|shared|edited|signed|reviewed)\b/i;
 
 function clauses(line) { return line.split(/(?<=[.;:!?])\s+|(?<!\s)\s+[-–]\s+|\|/).map((s) => s.trim()).filter(Boolean); }
 
@@ -64,8 +67,11 @@ export function ruleMarkers(body) {
     if (fence) { if (mark?.startsWith(fence) && !info.trim()) fence = null; continue; }
     if (mark && !(mark[0] === '`' && info.includes('`'))) { fence = mark; continue; }
     if (/^\s*>/.test(line)) continue;
-    const bare = line.replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g, ' ').replace(/\*\*|__/g, '').replace(/’/g, "'").replace(PAST, ' ');
-    for (const c of clauses(bare)) for (const [name, re] of MARKERS) if (!found.has(name) && re.test(c)) found.set(name, c);
+    const bare = line.replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g, ' ').replace(/\*\*|__/g, '').replace(/’/g, "'");
+    for (const clause of clauses(bare)) {
+      const c = POLICY.test(clause) ? clause : clause.replace(PAST, ' ');
+      for (const [name, re] of MARKERS) if (!found.has(name) && re.test(c)) found.set(name, c);
+    }
   }
   return [...found.entries()].map(([marker, clause]) => ({ marker, clause }));
 }
@@ -142,6 +148,7 @@ export function verdict(input, cfg) {
 runGuard(import.meta.url, () => {
   const input = readInput();
   if (!input) return;
+  if (typeof input.cwd !== 'string') delete input.cwd; // a crash here would let the call through
   const cfg = config(input, { ruleFiles: DEFAULT_RULE_FILES });
   const reason = verdict(input, cfg);
   if (!reason) return;

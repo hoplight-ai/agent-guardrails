@@ -91,6 +91,24 @@ each('inline code that only holds a paid address as text passes', passed, ["pyth
   "python3 - <<'PY'\nprint(open('README.md').read().count('api.openai.com'))\nPY", "node -e \"console.log(require('@anthropic-ai/sdk/package.json').version)\"",
   "node ok.mjs <<'EOF'\nfetch('https://api.openai.com/v1')\nEOF"]);
 
+put('app/client.mjs', "import OpenAI from 'openai';\nexport const client = new OpenAI();\n");
+put('app/llm.py', 'from openai import OpenAI\ndef go(): return OpenAI().chat.completions.create()\n');
+put('app/view.py', 'from llm import go\n');
+each('inline JavaScript that only holds a paid call as text passes', passed, ["node -e \"console.log(require('fs').readFileSync('a.ts','utf8').split('generateText(').length-1)\"",
+  "node - <<'EOF'\nconst fs = require('node:fs');\nlet s = fs.readFileSync('a.ts', 'utf8');\ns = s.replace('client.messages.create(', 'client.messages.stream(');\nfs.writeFileSync('a.ts', s);\nEOF",
+  "node --input-type=module -e \"import fs from 'fs'; console.log(fs.readFileSync('a.ts','utf8').includes('messages.create('))\""]);
+each('inline JavaScript that makes a paid call is refused', denied, ["node --input-type=module -e \"import { client } from './client.mjs'; await client.chat.completions.create({})\"",
+  "node -e \"import('./client.mjs').then(({ client }) => client.chat.completions.create({}))\"", "node -e \"const { client } = require(process.cwd() + '/client.mjs'); client.chat.completions.create({})\"",
+  "node -e \"new (require('@anthropic-ai/sdk'))().messages.create({})\"", "node --input-type=module <<'JS'\nimport{generateText}from\"ai\";\nawait generateText({});\nJS",
+  "node --input-type=module -e \"import { client } from '@acme/llm'; await client.messages.create({})\""]);
+each('a Python checker that reads a file passes', passed, ['ruff check view.py', 'ruff format --check llm.py', 'black view.py', 'isort view.py', 'npx pyright view.py', 'python3 -m black view.py', 'cd sub && ruff check ../view.py']);
+each('a Python file run beside a checker, or loaded by one that takes plugins, is refused', denied, ['python3 view.py', 'ruff check view.py && python3 view.py', 'mypy view.py']);
+t.ok("another package's script is not read as this one's", passed(inApp('npm --workspace=web run draft')));
+for (const cwd of [5, true, [], {}]) {
+  t.ok(`a cwd that is not text does not switch the guard off: ${JSON.stringify(cwd)}`, denied(inApp('node draft.mjs', { cwd })));
+  t.ok(`nor does it with no project folder set: ${JSON.stringify(cwd)}`, denied(inApp('curl https://api.openai.com/v1/x', { cwd }, { CLAUDE_PROJECT_DIR: '', GUARDRAILS_CONFIG: '' })));
+}
+
 each('a command that only reads the file passes', passed, ['cat draft.mjs', 'grep -n fetch draft.mjs | head', 'cd sub && cat inner.mjs', 'git add draft.mjs && git commit -m "fix draft.mjs"', 'git diff draft.mjs', 'chmod +x go.sh',
   "git commit -m \"$(cat <<'EOF'\nfix draft.mjs\nEOF\n)\"", 'npx eslint draft.mjs', 'npx prettier --write draft.mjs', 'npm run lint', 'node --check draft.mjs', 'python3 -m py_compile client.py', '# node draft.mjs',
   "cat > lib/c.mjs <<'JS'\nawait fetch('https://api.openai.com/v1')\nJS\nnode --check lib/c.mjs"]);

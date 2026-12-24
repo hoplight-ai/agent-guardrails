@@ -24,6 +24,8 @@ const verdicts = (what, refused, commands) => {
 };
 verdicts('a sleep of any length is refused', true, ['sleep $DELAY && ls', 'sleep ${DELAY}; ls', 'sleep $((5*60)); ls', 'sleep $(cat d); ls', 'sleep .5; ls', 'sleep "60"; ls', "sleep '60'", 'sleep "$DELAY"', 'sleep infinity', 'for i in 1 2 3; do sleep $i; done']);
 verdicts('a wait handed to a shell is refused', true, ['bash -c "sleep 60; curl x"', 'bash -lc "sleep 60"', "sh -c 'until curl -sf localhost; do :; done'", "bash -c 'watch ls'", 'timeout 600 bash -c "sleep 60"', 'bash -c "x=$(date); sleep 60"', 'eval "sleep 60"', 'ssh host "sleep 60"', 'bash <<EOF\nsleep 60\nEOF']);
+verdicts('a wait handed to su is refused', true, ['sudo su - deploy -c "tail -f /var/log/app.log"', "su deploy -c 'sleep 60; ls'", 'su deploy <<EOF\nsleep 60\nEOF']);
+verdicts('work handed to su passes', false, ['su deploy -c "npm run build"', 'sudo su - deploy -c "tail -n 50 app.log"']);
 verdicts('another spelling of the same wait is refused', true, ['/bin/sleep 60; ls', '/usr/bin/watch -n 5 ls', '\\sleep 60', 'x=`sleep 60`', 'x=$(sleep 60)', 'sleep \\\n60', 'while((i<10)); do :; done']);
 verdicts('a followed log is refused wherever the flag sits', true, ['tail -n 50 -f build.log', 'tail -100 -f build.log', 'tail -fn50 a', 'tail -F build.log', 'tail --retry -f a', 'tail --lines=5 --follow x', 'tail build.log -f', 'tail "$LOG" -f', 'tail -f x | while read l; do echo $l; done']);
 verdicts('tail that ends passes', false, ['tail -n 50 file-f', 'tail -100 my -file', 'tail x.log; rm -f y', 'tail -n 5 a | grep -f pats', 'tail build.log && ls -f']);
