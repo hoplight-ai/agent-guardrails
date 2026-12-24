@@ -214,4 +214,8 @@ for (const c of ['git --attr-source HEAD push --force origin main', 'git --shall
   t.ok(`a git option that takes the next word does not hide the verb: ${c}`, denied(run('irreversible', bash(c, none), cfg)));
 }
 for (const c of ['git --attr-source HEAD log', 'git --attr-source HEAD push origin main', 'git --shallow-file x status']) t.ok(`the same options before a harmless verb pass: ${c}`, passed(run('irreversible', bash(c, none), cfg)));
+
+// $'…' holds what its escapes spell: \x2d\x2dforce is --force.
+for (const c of ["git push $'\\x2d\\x2dforce' origin main", "git reset $'\\x2d\\x2dhard' HEAD~1", "rm $'\\x2drf' src", "git push $'\\055f' origin main"]) t.ok(`a flag written as an escape is refused: ${c}`, denied(run('irreversible', bash(c, none), cfg)));
+for (const c of ["echo $'a\\tb'", "git commit -m $'fix: tidy\\n\\nwhy it was wrong'", "grep $'\\t' a.txt"]) t.ok(`an escape that spells no flag passes: ${c}`, passed(run('irreversible', bash(c, none), cfg)));
 t.done();
