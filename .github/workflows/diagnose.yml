@@ -12,14 +12,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: forced-exit, ref: 'b3a7ac4e6bddbaa440376d152c582e768d46d699', flags: '' }
-          - { name: natural-end, ref: HEAD, flags: '' }
-          - { name: single-threaded, ref: HEAD, flags: '--single-threaded' }
-          - { name: no-concurrent-jit, ref: HEAD, flags: '--no-concurrent-sparkplug --no-concurrent-recompilation' }
+          - { name: pipe-guard-24, node: 24, args: 'pipe hooks/readonly-agent.mjs' }
+          - { name: pipe-trivial-24, node: 24, args: 'pipe trivial' }
+          - { name: file-guard-24, node: 24, args: 'file hooks/readonly-agent.mjs' }
+          - { name: pipe-trivial-22, node: 22, args: 'pipe trivial' }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 5 }
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
-        with: { node-version: 24 }
-      - run: mkdir w && git archive ${{ matrix.ref }} hooks | tar x -C w && node .github/diagnose.mjs w/hooks ${{ matrix.flags }}
+        with: { node-version: '${{ matrix.node }}' }
+      - run: node .github/diagnose.mjs ${{ matrix.args }}
