@@ -208,4 +208,10 @@ t.ok('no phrase configured: refused', denied(r));
 t.ok('no phrase configured: says how to set one', /unlockPhrase/.test(reasonOf(r)));
 
 t.ok('unreadable input fails open', passed(run('irreversible', 'not json', cfg)));
+
+// git takes the word after --attr-source and --shallow-file as that option's value, so the verb is the word after it.
+for (const c of ['git --attr-source HEAD push --force origin main', 'git --shallow-file x push --force origin main', 'git --attr-source HEAD reset --hard HEAD~1', 'git --attr-source HEAD branch -D side', 'git --shallow-file x clean -fd', 'git --attr-source HEAD checkout -- .', 'git --attr-source HEAD restore src/app.js', 'git --attr-source HEAD stash drop', 'git --attr-source HEAD checkout HEAD src/app.js']) {
+  t.ok(`a git option that takes the next word does not hide the verb: ${c}`, denied(run('irreversible', bash(c, none), cfg)));
+}
+for (const c of ['git --attr-source HEAD log', 'git --attr-source HEAD push origin main', 'git --shallow-file x status']) t.ok(`the same options before a harmless verb pass: ${c}`, passed(run('irreversible', bash(c, none), cfg)));
 t.done();

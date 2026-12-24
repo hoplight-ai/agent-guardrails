@@ -113,4 +113,8 @@ for (const [what, command] of [['escaped quotes', `echo "${'\\"'.repeat(50000)}`
   run('readonly-agent', call('Bash', { command }));
   t.ok(`100 KB of ${what} is judged in time`, Date.now() - began < 2000);
 }
+
+// git takes the word after --attr-source and --shallow-file as that option's value, so the verb is the word after it.
+verdicts('a git option that takes the next word does not hide the verb', true, ['git --attr-source log branch -D main', 'git --shallow-file log push origin main', 'git --attr-source log tag v9', 'git --attr-source status config user.email x@example.com']);
+verdicts('the same options before a reading verb pass', false, ['git --attr-source HEAD log -3', 'git --attr-source=HEAD log -3', 'git --shallow-file x status']);
 t.done();

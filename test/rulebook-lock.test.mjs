@@ -141,4 +141,8 @@ t.ok('a cwd that is not text does not switch the guard off', denied(run('ruleboo
 const quick = (command) => { const s = Date.now(); const r = sh(command); return r.status === 0 && Date.now() - s < 3000; };
 t.ok('hundreds of cd lines are read quickly', quick(`echo > x\n${Array.from({ length: 400 }, (_, i) => `cd d${i} && touch f${i}`).join('\n')}`));
 t.ok('a 100 KB document is written quickly', quick(`cat > notes.md <<EOF\n${'Run python or node, then git and sed over the find results.\n'.repeat(1700)}EOF`));
+
+// git takes the word after --attr-source and --shallow-file as that option's value, so the verb is the word after it.
+for (const c of ['git --attr-source HEAD checkout HEAD~1 -- CLAUDE.md', 'git --shallow-file x restore --source HEAD~1 .claude/settings.json', 'git --attr-source HEAD stash push CLAUDE.md']) t.ok(`a git option that takes the next word does not hide the verb: ${c}`, denied(sh(c)));
+t.ok('the same option before a reading verb passes', passed(sh('git --attr-source HEAD log -- CLAUDE.md')));
 t.done();
