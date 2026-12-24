@@ -33,7 +33,8 @@ const REDIRECT = /&>>|&>|<<<|<<-|<<|<>|<&|>>|>\||>&|<|>/y;
  *   words      { text (quotes removed), start, end (offsets in the source), quoted, live, subs };
  *              `live` means the shell expands something inside it that a reader cannot see through;
  *   redirects  { op, fd, target (a word or null) };
- *   heredocs   { quoted, start, end } of each here-document body;
+ *   heredocs   { quoted, closed, start, end } of each here-document body; `closed` is false when its
+ *              last line was never found, so a reader cannot say where the body ends;
  *   piped      its standard input is another command's output.
  * This reads words, not grammar: `if`, `do` and `{` are words of the command they stand before.
  */
@@ -86,19 +87,23 @@ export function parseShell(source) {
     i += 1;
   }
 
-  function hereBodies(docs) {
+  function hereBodies(docs, close) {
     for (const d of docs.splice(0)) {
       const start = i;
       let stop = end;
       let after = end;
+      let closed = false;
       for (let at = i; at < end;) {
         let nl = src.indexOf('\n', at);
         if (nl < 0 || nl > end) nl = end;
-        const line = src.slice(at, nl);
-        if ((d.dash ? line.replace(/^\t+/, '') : line) === d.delim) { stop = at; after = Math.min(nl + 1, end); break; }
+        const whole = src.slice(at, nl).replace(/\r$/, '');
+        const line = d.dash ? whole.replace(/^\t+/, '') : whole;
+        if (line === d.delim) { stop = at; after = Math.min(nl + 1, end); closed = true; break; }
+        // `EOF)"` with the bracket on the same line: the shell warns, and still runs what follows.
+        if (close === ')' && d.delim && line.startsWith(d.delim) && /^\s*\)/.test(line.slice(d.delim.length))) { stop = at; after = src.indexOf(')', at + d.delim.length); closed = true; break; }
         at = nl + 1;
       }
-      d.cmd.heredocs.push({ quoted: d.quoted, start, end: stop });
+      d.cmd.heredocs.push({ quoted: d.quoted, closed, start, end: stop });
       if (!d.quoted) {
         // The shell runs what $( ) and backticks hold inside an unquoted here-document.
         const outer = end;
@@ -168,7 +173,7 @@ export function parseShell(source) {
           i += 1;
         } else if (src[i + 1] === '"') { word(); i += 1; doubleQuoted(w); } else dollar(word());
       } else if (c === '`') substitution(word(), 1, '`');
-      else if (c === '#' && !w) { const k = src.indexOf('\n', i); i = k < 0 || k > end ? end : k; } else if (c === '\n') { endCommand(false); i += 1; if (docs.length) hereBodies(docs); } else if (c === ' ' || c === '\t' || c === '\r') { endWord(); i += 1; } else if ((c === '<' || c === '>') && src[i + 1] === '(') substitution(word(), 2, ')');
+      else if (c === '#' && !w) { const k = src.indexOf('\n', i); i = k < 0 || k > end ? end : k; } else if (c === '\n') { endCommand(false); i += 1; if (docs.length) hereBodies(docs, close); } else if (c === ' ' || c === '\t' || c === '\r') { endWord(); i += 1; } else if ((c === '<' || c === '>') && src[i + 1] === '(') substitution(word(), 2, ')');
       else if (c === '<' || c === '>' || (c === '&' && src[i + 1] === '>')) {
         let fd = null;
         if (w && !w.quoted && /^\d+$/.test(w.text)) { fd = w.text; w = null; } else endWord();
@@ -286,7 +291,7 @@ function onlyText(w, commands) {
   if (w.subs.length !== 1 || /\$\{/.test(w.text.replace(/\$\([\s\S]*\)/, ''))) return false;
   const inner = commands.slice(w.subs[0].from, w.subs[0].to);
   const c = inner[0];
-  return inner.length === 1 && c.words.length === 1 && c.words[0].text === 'cat' && c.redirects.length === 1 && c.heredocs.length === 1 && c.heredocs[0].quoted;
+  return inner.length === 1 && c.words.length === 1 && c.words[0].text === 'cat' && c.redirects.length === 1 && c.heredocs.length === 1 && c.heredocs[0].quoted && c.heredocs[0].closed;
 }
 
 function messageRanges(src, offset, depth, ranges) {
@@ -320,7 +325,7 @@ function messageRanges(src, offset, depth, ranges) {
         if (onlyText(next, commands)) ranges.push([offset + next.start, offset + next.end, blank]);
       } else if ((long || joined) && onlyText(w, commands)) ranges.push([offset + w.start, offset + w.end, long ? `${long[1]}=${blank}` : `${joined[1]} ${blank}`]);
       else if (/^(?:-F|--file|--body-file|--notes-file)$/.test(w.text) && next?.text === '-') {
-        for (const h of c.heredocs) if (h.quoted) ranges.push([offset + h.start, offset + h.end, '']);
+        for (const h of c.heredocs) if (h.quoted && h.closed) ranges.push([offset + h.start, offset + h.end, '']);
       }
     }
   }

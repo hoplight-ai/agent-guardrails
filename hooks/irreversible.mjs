@@ -24,7 +24,7 @@
 // unless all it holds is a quoted here-document. Words about a command anywhere else (echo, grep, a
 // file being written) are refused like the command.
 //
-// KNOWN LIMITS, all of which pass: `git checkout file` with neither `--` nor a commit in front (it
+// KNOWN LIMITS, all of which pass: `git checkout file` with neither `--` nor HEAD in front (it
 // reads like a branch name), a rebase or an amended commit, `find -delete`, `gh api -X DELETE`, a
 // script or program that does the damage inside itself, SQL in a file (`psql -f`), and database
 // programs other than psql, mysql, sqlite3 and supabase. A phrase alone on a line of text pasted as
@@ -35,8 +35,10 @@
 import { readInput, readText, typedPhrase, config, deny, log, runGuard } from './lib/io.mjs';
 import { END, commandsIn, gitRe, joinLines, short, stripMessages } from './lib/shell.mjs';
 
-// Build output, a folder of it, or anything under it. `*` may stand for a folder on the way there.
-const BUILD_OUTPUT = /^(?:\.\/)?(?:[\w.*-]+\/)*(?:node_modules|dist|build|out|coverage|\.next|\.turbo|\.cache|\.parcel-cache|target|tmp|__pycache__)(?:\/(?!\.[.*])[\w.*@+-]+)*\/?$/;
+// Build output, wherever it sits; `*` may stand for a folder on the way there.
+const BUILD_OUTPUT = /^(?:\.\/)?(?:[\w.*-]+\/)*(?:node_modules|dist|build|out|coverage|\.next|\.turbo|\.cache|\.parcel-cache|target|tmp|__pycache__)\/?$/;
+// Something inside it. `build`, `out` and `target` also name source folders, so those only count at the top.
+const INSIDE_BUILD_OUTPUT = /^(?:\.\/)?(?:(?:[\w.*-]+\/)*(?:node_modules|dist|coverage|\.next|\.turbo|\.cache|\.parcel-cache|__pycache__)|build|out|target)(?:\/(?!\.[.*])[\w.*@+-]+)+\/?$/;
 
 const g = (rest) => gitRe(rest);
 
@@ -115,16 +117,23 @@ function judge(text) {
 /** Statements of a query as { text, bare }: comments removed, and in `bare` the words inside quotes too. */
 function statements(sql, backslash) {
   const out = [{ text: '', bare: '' }];
-  const token = backslash ? /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^'\\]|\\[\s\S])*'?|"[^"]*"?|;|[^-/'";]+|[-/]/g : /--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'?|"[^"]*"?|;|[^-/'";]+|[-/]/g;
+  const string = backslash ? String.raw`'(?:[^'\\]|\\[\s\S])*'?` : String.raw`'[^']*'?`;
+  const token = new RegExp(String.raw`--[^\n]*|/\*[\s\S]*?\*/|\b[eE]'(?:[^'\\]|\\[\s\S])*'?|${string}|"[^"]*"?|\$(\w*)\$[\s\S]*?\$\1\$|;|[^-/'";$eE]+|[\s\S]`, 'g');
   for (const [piece] of sql.matchAll(token)) {
     const now = out[out.length - 1];
     if (piece === ';') out.push({ text: '', bare: '' });
     else if (piece.startsWith('--') || piece.startsWith('/*')) { now.text += ' '; now.bare += ' '; } else {
       now.text += piece;
-      now.bare += piece[0] === "'" || piece[0] === '"' ? piece[0] + piece[0] : piece;
+      now.bare += /^[eE]?'|^\$\w*\$/.test(piece) ? "''" : piece[0] === '"' ? '""' : piece;
     }
   }
   return out;
+}
+
+/** Without the strings a WHERE compares against: `WHERE q ILIKE '%delete from%'` looks for words. */
+function searched(text) {
+  const at = text.search(/\bwhere\b/i);
+  return at < 0 ? text : text.slice(0, at) + text.slice(at).replace(/(?:\bi?like|(?<!:)=|~\*?)\s*'[^']*'/gi, ' ');
 }
 
 export function sqlVerdict(query) {
@@ -135,13 +144,14 @@ export function sqlVerdict(query) {
       const what = judge(text) ?? everyRow(bare);
       if (what) return what;
       // SQL held in a string can still be run (`EXECUTE '…'`), so with none outside, the string is judged.
-      if (!ROW_CHANGES.some(([, re]) => bare.search(re) >= 0)) for (const s of text.split(';')) { const w = everyRowLoose(s); if (w) return w; }
+      if (!ROW_CHANGES.some(([, re]) => bare.search(re) >= 0)) for (const s of searched(text).split(';')) { const w = everyRowLoose(s); if (w) return w; }
     }
   }
   return null;
 }
 
 const DATABASE = /(?:^|\/)(?:psql|sqlite3|mysql|supabase(?:@.*)?)$/;
+const RUNNER = /^(?:npx|npm|pnpm|yarn|bunx?|docker)$/;
 
 /** SQL inside a command: the whole text read loosely, then each word and here-document handed to a database program read exactly. */
 function inlineSql(cmd, commands) {
@@ -153,7 +163,8 @@ function inlineSql(cmd, commands) {
     }
   }
   for (const c of commands) {
-    if (![c.name, ...c.args].some((w) => DATABASE.test(w))) continue;
+    // `supabase` is also the usual name of a folder, so as an argument it counts only after a runner.
+    if (!DATABASE.test(c.name) && !c.args.some((w) => DATABASE.test(w) && (w !== 'supabase' || RUNNER.test(c.name)))) continue;
     for (const s of [...c.args, ...c.heredocs, ...c.redirects.filter((r) => r.op === '<<<').map((r) => r.target?.text ?? '')]) {
       const what = sqlVerdict(s.replace(/^--?[\w-]+=/, ''));
       if (what) return what;
@@ -168,7 +179,7 @@ export { stripMessages };
 function deletesWork(args) {
   if (!args.some((f) => /^-[a-zA-Z]*[rR]/.test(f) || f === '--recursive')) return false;
   const targets = args.filter((a) => !a.startsWith('-'));
-  return !targets.length || targets.some((t) => !BUILD_OUTPUT.test(t));
+  return !targets.length || targets.some((t) => !BUILD_OUTPUT.test(t) && !INSIDE_BUILD_OUTPUT.test(t));
 }
 
 function recursiveDelete(cmd) {
