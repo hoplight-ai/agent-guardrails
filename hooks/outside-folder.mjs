@@ -91,7 +91,7 @@ function named(p, paths, messages) {
 /** Common spellings of the same folder, written one way before the words are split. */
 function plain(command, home) {
   const user = `${path.posix.dirname(home)}/`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return stripMessages(joinLines(command))
+  return stripMessages(command)
     .replace(new RegExp(`${user}(?:\\$USER\\b|\\$\\{USER\\}|\\$\\(whoami\\)|\`whoami\`)`, 'gi'), () => home)
     .replace(/"(\$\{?PWD\}?)"(?=\/)/g, '$1')
     .replace(/\s=~\s/g, ' ');
@@ -104,17 +104,20 @@ const LONE_IN_TEXT = /(?:^|[\s;&|("'`])(?:ls|cd|find|fd|du|tree|grep|rg|cp|mv|rm
 const beforeColon = (w) => (/^(?:[/~]|\$\{?(?:HOME|PWD)\b)/.test(w) ? w.split(':')[0] : w);
 
 /** The paths a command names, resolved. */
-function commandPaths(text, home, cwd) {
+function commandPaths(written, home, cwd) {
+  // Split from the text as written: the parser joins lines itself, and knows that a backslash ending a
+  // comment joins nothing. The words read off the raw text need the lines joined first.
+  const text = joinLines(written);
   const shell = [
-    ...parseShell(text).flatMap((c) => [...c.words, ...c.redirects.map((r) => r.target)]).filter(Boolean).map((w) => w.text),
-    ...commandsIn(text).flatMap((c) => c.args),
+    ...parseShell(written).flatMap((c) => [...c.words, ...c.redirects.map((r) => r.target)]).filter(Boolean).map((w) => w.text),
+    ...commandsIn(written).flatMap((c) => c.args),
   ];
   // A lone ~ or .. is a folder only as a shell word of its own; inside a longer quoted text it is an
   // awk or SQL operator, or prose, unless it has quotes of its own (`readdirSync('..')`).
   const lone = new Set(shell.filter((w) => !/\s/.test(w)).flatMap((w) => w.split(/[=,:(){}]/)));
   for (const m of text.matchAll(/(["'])(~|\.\.?)\\?\1/g)) lone.add(m[2]);
   // A here-document may be run by a shell or a script; what ssh is handed runs on another machine.
-  for (const c of commandsIn(text)) if (c.name !== 'ssh') for (const h of c.heredocs) for (const m of h.matchAll(LONE_IN_TEXT)) lone.add(m[1]);
+  for (const c of commandsIn(written)) if (c.name !== 'ssh') for (const h of c.heredocs) for (const m of h.matchAll(LONE_IN_TEXT)) lone.add(m[1]);
   const words = pathWords(text);
   const inner = words.filter((w) => /["']/.test(w)).flatMap(pathWords);
   const resolve = (list) => list.map((w) => expand(beforeColon(w), home, cwd)).filter(Boolean);

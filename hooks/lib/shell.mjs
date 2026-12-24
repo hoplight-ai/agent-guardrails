@@ -17,7 +17,7 @@ export const gitRe = (rest, flags = '') => new RegExp(GIT + rest, flags);
 export const END = String.raw`(?=[\s;&|)"'${'`'}]|$)`;
 
 /** A short flag alone or inside a cluster: -f, -fu, -uf. */
-export const short = (letter) => String.raw`\s-(?!-)[a-zA-Z]*${letter}[a-zA-Z]*${END}`;
+export const short = (letter) => String.raw`\s-(?!-)(?=[a-zA-Z]*${END})[a-zA-Z]*${letter}`;
 
 /** A backslash at the end of a line joins it to the next, before the shell reads any word. */
 export const joinLines = (cmd) => String(cmd).replace(/\\\r?\n/g, '');
@@ -50,6 +50,17 @@ export function parseShell(source) {
   let end = src.length;
   let depth = 0;
 
+  // Where the ) of each ( is, worked out once, on the first $(( met.
+  let closers = null;
+  function closerOf(at) {
+    if (!closers) {
+      closers = new Map();
+      const open = [];
+      for (let k = 0; k < src.length; k += 1) { if (src[k] === '(') open.push(k); else if (src[k] === ')' && open.length) closers.set(open.pop(), k); }
+    }
+    return closers.get(at) ?? -1;
+  }
+
   // $( ), <( ) or a backtick pair, starting `skip` characters in; its commands go to `out`.
   function substitution(w, skip, close) {
     const s = i;
@@ -67,8 +78,23 @@ export function parseShell(source) {
 
   function dollar(w) {
     if (src.startsWith('$((', i)) {
-      const k = src.indexOf('))', i + 3);
-      if (k >= 0 && k < end) { w.live = true; w.text += src.slice(i, k + 2); i = k + 2; return; }
+      // A sum only when the bracket that closes the second ( is followed by the one that closes the
+      // first. Otherwise it is $( holding a ( ) group, read below like any other.
+      const k = closerOf(i + 2) + 1;
+      if (k > 0 && k < end && src[k] === ')') {
+        // The shell runs the $( ) and backticks inside a sum before it adds anything up.
+        w.live = true;
+        w.sum = true;
+        w.text += '$((';
+        i += 3;
+        while (i < k - 1) {
+          if (src[i] === '$' && src[i + 1] === '(' && depth < MAX_DEPTH) { depth += 1; dollar(w); depth -= 1; } else if (src[i] === '`') substitution(w, 1, '`');
+          else { w.text += src[i]; i += 1; }
+        }
+        w.text += '))';
+        i = Math.max(i, k + 1);
+        return;
+      }
     }
     if (src[i + 1] === '(') { substitution(w, 2, ')'); return; }
     // $_ and $BASH_COMMAND hold words of the command line itself, so they can carry a flag a reader never sees.
@@ -96,15 +122,18 @@ export function parseShell(source) {
   function hereBodies(docs, close) {
     for (const d of docs.splice(0)) {
       const start = i;
-      let stop = end;
-      let after = end;
+      // Inside backticks the body cannot pass the closing one: the shell warns, and runs what follows it.
+      const tick = close === '`' ? src.indexOf('`', i) : -1;
+      const last = tick >= 0 && tick < end ? tick : end;
+      let stop = last;
+      let after = last;
       let closed = false;
-      for (let at = i; at < end;) {
+      for (let at = i; at < last;) {
         let nl = src.indexOf('\n', at);
-        if (nl < 0 || nl > end) nl = end;
+        if (nl < 0 || nl > last) nl = last;
         const whole = src.slice(at, nl).replace(/\r$/, '');
         const line = d.dash ? whole.replace(/^\t+/, '') : whole;
-        if (line === d.delim) { stop = at; after = Math.min(nl + 1, end); closed = true; break; }
+        if (line === d.delim) { stop = at; after = Math.min(nl + 1, last); closed = true; break; }
         // `EOF)"` with the bracket on the same line: the shell warns, and still runs what follows.
         if (close === ')' && d.delim && line.startsWith(d.delim) && /^\s*\)/.test(line.slice(d.delim.length))) { stop = at; after = src.indexOf(')', at + d.delim.length); closed = true; break; }
         at = nl + 1;
@@ -187,7 +216,7 @@ export function parseShell(source) {
           i += 1;
         } else if (src[i + 1] === '"') { word(); i += 1; doubleQuoted(w); } else dollar(word());
       } else if (c === '`') substitution(word(), 1, '`');
-      else if (c === '#' && !w) { const k = src.indexOf('\n', i); i = k < 0 || k > end ? end : k; } else if (c === '\n') { endCommand(false); i += 1; if (docs.length) hereBodies(docs, close); } else if (c === ' ' || c === '\t' || c === '\r') { endWord(); i += 1; } else if ((c === '<' || c === '>') && src[i + 1] === '(') substitution(word(), 2, ')');
+      else if (c === '#' && !w) { let k = src.indexOf('\n', i); if (k < 0 || k > end) k = end; const tick = close === '`' ? src.indexOf('`', i) : -1; i = tick >= 0 && tick < k ? tick : k; } else if (c === '\n') { endCommand(false); i += 1; if (docs.length) hereBodies(docs, close); } else if (c === ' ' || c === '\t' || c === '\r') { endWord(); i += 1; } else if ((c === '<' || c === '>') && src[i + 1] === '(') substitution(word(), 2, ')');
       else if (c === '<' || c === '>' || (c === '&' && src[i + 1] === '>')) {
         let fd = null;
         if (w && !w.quoted && /^\d+$/.test(w.text)) { fd = w.text; w = null; } else endWord();
@@ -304,7 +333,7 @@ export function gitVerbAt(args) {
 /** Whether a word is only text: nothing expanded, or a quoted here-document handed to cat and nothing else. */
 function onlyText(w, commands) {
   if (!w.live) return true;
-  if (w.subs.length !== 1 || w.subs[0].tick || /\$\{/.test(w.text.replace(/\$\([\s\S]*\)/, ''))) return false;
+  if (w.sum || w.subs.length !== 1 || w.subs[0].tick || /\$\{/.test(w.text.replace(/\$\([\s\S]*\)/, ''))) return false;
   const inner = commands.slice(w.subs[0].from, w.subs[0].to);
   const c = inner[0];
   return inner.length === 1 && c.words.length === 1 && c.words[0].text === 'cat' && c.redirects.length === 1 && c.heredocs.length === 1 && c.heredocs[0].quoted && c.heredocs[0].closed;
