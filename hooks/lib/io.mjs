@@ -43,7 +43,30 @@ export function textOf(d) {
 
 // Text the harness wraps around things nobody typed: reminders, notifications, command echoes,
 // messages from other agents.
-const WRAPPERS = /<(system-reminder|task-notification|command-message|command-name|command-args|local-command-stdout|local-command-stderr|agent-message|cross-session-message|teammate-message|bash-stdout|bash-stderr|ide_selection)[^>]*>[\s\S]*?<\/\1>/g;
+const WRAPPERS = ['system-reminder', 'task-notification', 'command-message', 'command-name', 'command-args', 'local-command-stdout', 'local-command-stderr', 'agent-message', 'cross-session-message', 'teammate-message', 'bash-stdout', 'bash-stderr', 'ide_selection'];
+
+/**
+ * One text block with its wrappers cut out: for each tag, everything from its first opening to its
+ * last closing, all measured on the text as it came. Wrapped text that prints its own closing tag
+ * (command output, another agent's message) would otherwise leave what follows it standing as typed.
+ * A tag that is never closed cuts nothing.
+ */
+function unwrapped(text) {
+  const t = String(text ?? '');
+  const spans = [];
+  for (const tag of WRAPPERS) {
+    const open = t.search(new RegExp(`<${tag}[^>]*>`));
+    const close = t.lastIndexOf(`</${tag}>`);
+    if (open >= 0 && close > open) spans.push([open, close + tag.length + 3]);
+  }
+  let out = '';
+  let at = 0;
+  for (const [from, to] of spans.sort((a, b) => a[0] - b[0])) {
+    if (from > at) out += `${t.slice(at, from)} `;
+    at = Math.max(at, to);
+  }
+  return out + t.slice(at);
+}
 
 /**
  * Whether a user-role record is a person typing. Tool results, harness notes (isMeta), sidechain
@@ -65,7 +88,7 @@ export function isTyped(d) {
 
 /** The typed words of a user record, wrappers removed. */
 export function typedText(d) {
-  return textOf(d).replace(WRAPPERS, ' ');
+  return blocksOf(d).filter((b) => b.type === 'text').map((b) => unwrapped(b.text)).join('\n');
 }
 
 /**
@@ -89,6 +112,27 @@ export function typedMessages(transcriptText) {
 const LINE_BREAK = new RegExp('\\r\\n|[\\n\\r\\v\\f\\x1c\\x1d\\x1e\\x85' + String.fromCharCode(0x2028, 0x2029) + ']');
 
 /**
+ * The lines of a message outside its closed fenced blocks. A fence opens alone on a line or as a list
+ * item, and is closed by a bare fence of the same character, longer or shorter: a paste is never
+ * counted because its fences are uneven. One that is never closed hides nothing: what was typed below it still counts.
+ */
+function unfenced(message) {
+  const out = [];
+  let fence = null;
+  let held = [];
+  for (const line of String(message).split(LINE_BREAK)) {
+    if (fence) {
+      const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
+      if (close && close[0] === fence[0]) { fence = null; held = []; } else held.push(line);
+      continue;
+    }
+    const open = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(line);
+    if (open) { fence = open[1] ?? open[2]; held = [line]; } else out.push(line);
+  }
+  return [...out, ...held];
+}
+
+/**
  * Whether a person typed `phrase` as a whole message or as a line on its own. A phrase inside a
  * sentence, inside a fenced block, inside a file the agent read or inside the agent's own words does
  * not count. Unfenced pasted text cannot be told from typing, so a pasted line that is exactly the
@@ -98,9 +142,9 @@ export function typedPhrase(transcriptText, phrase, { sinceLastTyped = false } =
   const want = String(phrase ?? '').trim();
   if (!want) return false;
   // A closed code fence is something pasted, not something said.
-  let msgs = typedMessages(transcriptText).map((m) => m.replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n(?:[\s\S]*?\n)??[ \t]*\1[ \t]*$/gm, ' '));
+  let msgs = typedMessages(transcriptText).map(unfenced);
   if (sinceLastTyped) msgs = msgs.slice(-1);
-  return msgs.some((m) => m.trim() === want || m.split(LINE_BREAK).some((l) => l.trim() === want));
+  return msgs.some((lines) => lines.join('\n').trim() === want || lines.some((l) => l.trim() === want));
 }
 
 /**
@@ -211,23 +255,53 @@ export function log(hook, verdict, reason, input) {
 
 // ── The answers ─────────────────────────────────────────────────────────────────────────────────
 
+// A reason is read by an agent or a person: past this length it is noise, and it carries text the
+// caller chose (a path, a quotation, a name), so it is cut to a fixed length.
+const REASON_MAX = 4000;
+function short(reason) {
+  const s = String(reason ?? '');
+  if (s.length <= REASON_MAX) return s;
+  // Never end on half of a character pair: a lone half is not valid text.
+  const cut = /[\uD800-\uDBFF]/.test(s[REASON_MAX - 1]) ? REASON_MAX - 1 : REASON_MAX;
+  return `${s.slice(0, cut)} ... [${s.length - cut} more characters left out]`;
+}
+
+const NAP = new Int32Array(new SharedArrayBuffer(4));
+
+/**
+ * Write an answer whole, before the process ends. process.stdout.write hands a pipe only what fits in
+ * it and queues the rest, and runGuard's process.exit() drops what is queued: the harness then reads
+ * half an answer, cannot parse it, and lets the call through.
+ */
+export function answer(text) {
+  const buf = Buffer.from(String(text), 'utf8');
+  const until = Date.now() + 30000;
+  for (let at = 0; at < buf.length;) {
+    try { at += fs.writeSync(1, buf, at, buf.length - at); } catch (e) {
+      // A reader that is not ready yet is waited for; a reader that has gone is not.
+      if (e?.code !== 'EAGAIN' || Date.now() > until) return;
+      Atomics.wait(NAP, 0, 0, 5);
+    }
+  }
+}
+
 export function deny(reason) {
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
+  answer(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: short(reason) } }));
 }
 
 /** Hold the call and show the person the harness's own approval prompt. */
 export function ask(reason) {
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: reason } }));
+  answer(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: short(reason) } }));
 }
 
 /** Send a finished turn back to the agent with one instruction. */
 export function block(reason) {
-  process.stdout.write(JSON.stringify({ decision: 'block', reason }));
+  answer(JSON.stringify({ decision: 'block', reason: short(reason) }));
 }
 
 /** Add context the agent reads, without refusing anything. */
 export function note(hookEventName, text) {
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: text } }));
+  answer(JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: text } }));
 }
 
 // ── Notes held for the next typed message ───────────────────────────────────────────────────────

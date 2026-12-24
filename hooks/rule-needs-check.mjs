@@ -20,11 +20,15 @@
 // says "the key never worked" as readily as a rule says "never do this". The markers count only
 // where the clause gives an order, so "never reached" and "always saw" are read as the past, but
 // "Secrets: never committed" and "All commits always signed" (a short list of verbs) as orders. Fenced
-// code blocks and quoted lines are never read.
+// code blocks and quoted lines are never read. Between the two `---` lines only real frontmatter is
+// left unread: a `key:` line and what stands under it. Any other line there is read like the body.
 //
 // WHAT IT GETS WRONG: a few plain records still read as orders ("the session cannot be resumed",
 // "Status: never merged", "Always slow on big accounts", "Never worked on staging" at the start of a line). A code block made
 // by indenting is read like any other text.
+//
+// WHAT IT DOES NOT SEE: a rule written as the value of a frontmatter key (`description: never ...`),
+// because an ordinary description reads like one.
 //
 // WHAT IT DOES NOT DO: it proves the named check exists. It does not read the check or know whether
 // it enforces anything.
@@ -67,7 +71,7 @@ export function ruleMarkers(body) {
     if (fence) { if (mark?.startsWith(fence) && !info.trim()) fence = null; continue; }
     if (mark && !(mark[0] === '`' && info.includes('`'))) { fence = mark; continue; }
     if (/^\s*>/.test(line)) continue;
-    const bare = line.replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g, ' ').replace(/\*\*|__/g, '').replace(/’/g, "'");
+    const bare = line.replace(/"[^"\n]*"|“[^“”\n]*”|`[^`\n]*`/g, ' ').replace(/\*\*|__/g, '').replace(/’/g, "'");
     for (const clause of clauses(bare)) {
       const c = POLICY.test(clause) ? clause : clause.replace(PAST, ' ');
       for (const [name, re] of MARKERS) if (!found.has(name) && re.test(c)) found.set(name, c);
@@ -79,6 +83,24 @@ export function ruleMarkers(body) {
 export function splitFrontmatter(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(String(text ?? ''));
   return m ? { fm: m[1], body: String(text).slice(m[0].length) } : { fm: '', body: String(text ?? '') };
+}
+
+/**
+ * The lines of a frontmatter block that are not YAML: anything but a `key:` line, and the list items,
+ * indented lines and comments under one. They are text like the rest of the file, so a rule written
+ * between two `---` lines is still read.
+ */
+export function looseLines(fm) {
+  const out = [];
+  let under = false;
+  for (const l of String(fm ?? '').split(/\r?\n/)) {
+    if (!l.trim()) continue;
+    if (/^[A-Za-z_][\w.-]*[ \t]*:(?:\s|$)/.test(l)) { under = true; continue; }
+    if (under && /^(?:[ \t]+\S|-[ \t]|[ \t]*#)/.test(l)) continue;
+    under = false;
+    out.push(l);
+  }
+  return out.join('\n');
 }
 
 export function enforcers(fm) {
@@ -115,7 +137,9 @@ function newText(input) {
 export function watched(file, project, globs) {
   const p = String(file ?? '').replace(/\\/g, '/');
   if (!p) return false;
-  if (MEMORY_NOTE.test(p)) return path.basename(p) !== 'MEMORY.md';
+  // The path as the file system reads it: `memory//a.md`, `memory/./a.md` and `memory/x/../a.md` are one note.
+  const abs = path.posix.resolve(String(project).replace(/\\/g, '/'), p);
+  if (MEMORY_NOTE.test(abs)) return path.posix.basename(abs) !== 'MEMORY.md';
   return matchesAny(relToProject(p, project), globs);
 }
 
@@ -139,7 +163,7 @@ export function verdict(input, cfg) {
     return `Refused: this file names ${missing.join(', ')} under enforced_by, and ${missing.length === 1 ? 'that is not another file that exists' : 'those are not other files that exist'}. Name the check that really makes this true.`;
   }
   if (named) return 'Refused: enforced_by is present and empty. An empty declaration is a claim that failed. Name the check, or remove the line.';
-  const markers = ruleMarkers(body);
+  const markers = ruleMarkers(`${looseLines(fm)}\n${body}`);
   if (!markers.length) return null;
   return `Refused: this reads as a rule for future agents and does not say what makes it true.\n${markers.slice(0, 4).map((m) => `  ${m.marker}: "${m.clause.slice(0, 100)}"`).join('\n')}\n`
     + 'Either build the check (a hook, a test, a step that refuses) and name it on an enforced_by line in the frontmatter, or rewrite the text as a record of what happened. Prose alone will not change what the next agent does.';

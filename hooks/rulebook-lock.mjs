@@ -120,7 +120,8 @@ function expand(cmd, project, cwd) {
     .replace(/\$\{?PWD\}?/g, cwd)
     .replace(/\$\{?HOME\}?/g, home)
     .replace(/(^|[\s=:'"(])~(?=\/|\s|$)/g, `$1${home}`)
-    .replace(/(""|'')+(?=[\w./-])/g, '');
+    // The run is matched once and the next letter looked at after: tried from every pair, a long run takes seconds.
+    .replace(/(?:""|'')+/g, (m, at, s) => (/[\w./-]/.test(s[at + m.length] ?? '') ? '' : m));
 }
 
 // The writers that take their targets as arguments, where a wildcard can name a protected file.

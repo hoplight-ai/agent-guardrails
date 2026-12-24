@@ -17,7 +17,7 @@ for (const f of fs.readdirSync(path.join(dst, 'hooks'))) {
   const p = path.join(dst, 'hooks', f);
   const s = fs.readFileSync(p, 'utf8')
     .replace(/^\s*(deny|ask|block|holdNote|note)\(.*\);\s*$/gm, '')
-    .replace(/process\.stdout\.write\(/g, 'void (');
+    .replace(/process\.stdout\.write\(|\banswer\(/g, 'void (');
   fs.writeFileSync(p, s);
 }
 const files = fs.readdirSync(path.join(dst, 'test')).filter((f) => f.endsWith('.test.mjs')).length;

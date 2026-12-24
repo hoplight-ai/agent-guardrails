@@ -11,13 +11,18 @@
 // A quotation of three words or more that matches none of the person's typed messages (case, spacing
 // and punctuation ignored; an ellipsis may join pieces, and the last word before one may be cut short)
 // is refused. Words typed after a slash command count. In a code or data file a lower-case key such as
-// `user: "..."` is not an attribution.
+// `user: "..."` is not an attribution. An Edit or MultiEdit is also read in place, on the file as it will
+// stand: a label already in the file and words put inside its quotation marks make a quotation. One
+// the file already held is left alone. A quotation that runs past 4,000 characters on one line is
+// refused as too long to check.
 //
 // WHY: an agent that paraphrases an instruction and then puts quotation marks around the paraphrase
 // has manufactured authority. Every later agent reads it as the person's own words. Approvals,
 // rulings and briefs all lean on quotes; the quote has to be real.
 //
-// WHAT IT DOES NOT SEE: a quotation written into a notebook cell; words dropped behind an ellipsis,
+// WHAT IT DOES NOT SEE: a quotation written into a notebook cell; an opening and a closing mark of
+// different kinds (a curly one closed by a straight one), single quotation marks, and a date written
+// any way but 2026-01-14; words dropped behind an ellipsis,
 // even when they change the meaning; a typed answer to a question the agent asked, which is not in the
 // transcript as a message, so quoting it is refused.
 //
@@ -31,6 +36,11 @@ const NOSPACE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=
 const norm = (s) => String(s).normalize('NFC').toLowerCase().replace(/['’‘]/g, '').replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
   .replace(NOSPACE, ' $& ').replace(/\s+/g, ' ').trim();
 const wordCount = (s) => s.replace(NOSPACE, ' ').split(' ').filter(Boolean).length + (s.match(NOSPACE)?.length ?? 0) / 2;
+// The most one line of a quotation may hold, and the most blank space around the colon: without a
+// bound, text with many labels and no closing mark takes time that grows with the square of its length.
+const LINE_MAX = 4000;
+const GAP_MAX = 200;
+export const TOO_LONG = '(a quotation that runs past 4,000 characters on one line: too long to check)';
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The quotations in a text that carry one of the labels. `code` is true for a code or data file. */
@@ -40,9 +50,14 @@ export function attributedQuotes(text, labels, code = false) {
   const date = String.raw`(?:,?\s*\(?\d{4}-\d{2}-\d{2}\)?)?`;
   // A quote over several lines opens and closes on a word and has no blank line in it. Anything looser
   // reads the code between two strings as a quote.
-  const body = (close) => String.raw`([^${close}\n]+|[\p{L}\p{N}][^${close}\n]*(?:\n(?![ \t>]*\n)[^${close}\n]*){1,4}[\p{L}\p{N}.!?])${close}`;
-  const re = new RegExp(String.raw`(?<=^|[\s(\[])[*_]{0,3}(${labels.map(esc).join('|')})[*_]{0,3}${date}[*_]{0,3}\s*:[*_]{0,3}\s*(?:"${body('"')}|“${body('”')})`, 'giu');
+  const body = (close) => String.raw`([^${close}\n]{1,${LINE_MAX}}|${code ? '[\\p{L}\\p{N}]' : '[^\\s' + close + ']'}[^${close}\n]{0,${LINE_MAX}}(?:\n(?![ \t>]*\n)[^${close}\n]{0,${LINE_MAX}}){1,4}${code ? '[\\p{L}\\p{N}.!?]' : '[^\\s' + close + ']'})${close}`;
+  const head = String.raw`(?<=^|[\s(\[>|])[*_]{0,3}(${labels.map(esc).join('|')})[*_]{0,3}${date}[*_]{0,3}\s{0,${GAP_MAX}}:[*_]{0,3}\s{0,${GAP_MAX}}`;
+  const re = new RegExp(String.raw`${head}(?:"${body('"')}|“${body('”')})`, 'giu');
+  // A quotation left open across more than a line's worth of text cannot be checked, so it is not waved through.
+  const open = (close) => String.raw`(?:[^${close}\n]{0,${LINE_MAX}}\n){0,4}[^${close}\n]{${LINE_MAX + 1}}`;
+  const tooLong = new RegExp(String.raw`${head}(?:"${open('"')}|“${open('”')})`, 'iu');
   const s = String(text ?? '');
+  if (tooLong.test(s)) out.push(TOO_LONG);
   for (const m of s.matchAll(re)) {
     const isKey = code && /^[a-z]+$/.test(m[1]) && /(?:^|[\n{,])[ \t]*$/.test(s.slice(Math.max(0, m.index - 200), m.index));
     if (!isKey) out.push(m[2] ?? m[3]);
@@ -84,9 +99,35 @@ function textsOf(input) {
   return [];
 }
 
+/** The file before and after an Edit or MultiEdit, null when the file or one of the old strings is not there. */
+function editedFile(input) {
+  const ti = input?.tool_input ?? {};
+  const tool = String(input?.tool_name ?? '');
+  if (tool !== 'Edit' && tool !== 'MultiEdit') return null;
+  const lf = (t) => String(t ?? '').replace(/\r\n/g, '\n');
+  const read = readText(String(ti.file_path ?? ''));
+  const before = lf(read);
+  let after = before;
+  for (const e of tool === 'Edit' ? [ti] : [ti.edits].flat()) {
+    const old = lf(e?.old_string);
+    const neu = lf(e?.new_string);
+    if (!old && read === null && after === '') { after = neu; continue; } // an edit that makes the file
+    if (!old || !after.includes(old)) return null;
+    after = e.replace_all ? after.split(old).join(neu) : after.replace(old, () => neu);
+  }
+  return { before, after };
+}
+
 export function verdict(input, transcriptText, cfg) {
   const code = CODE_FILE.test(String(input?.tool_input?.file_path ?? ''));
   const quotes = textsOf(input).flatMap((t) => attributedQuotes(t, cfg.quoteLabels, code));
+  // An edit is also read in place: a label in the file and words put inside its quotation marks make a
+  // quotation that neither holds alone. Quotations the file already held are not this call's.
+  const file = editedFile(input);
+  if (file) {
+    const had = new Set(attributedQuotes(file.before, cfg.quoteLabels, code).map(norm));
+    for (const q of attributedQuotes(file.after, cfg.quoteLabels, code)) if (!had.has(norm(q)) && !quotes.includes(q)) quotes.push(q);
+  }
   if (!quotes.length) return null;
   if (transcriptText === null) return 'Refused: this attributes a quotation to the person, and the session transcript could not be read to check it.';
   const typed = [...typedMessages(transcriptText), ...slashCommands(transcriptText)].map((m) => ` ${norm(m)} `);
