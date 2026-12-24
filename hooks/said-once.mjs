@@ -5,7 +5,7 @@
 //   - Within a turn: the closing message restates a line the agent already sent earlier in the
 //     same turn (a progress line repeated as a summary).
 //   - Across turns: the closing message puts a question to the person that the agent already asked
-//     in an earlier turn and that is still waiting.
+//     in one of the three turns before. It cannot tell whether the person answered in between.
 //
 // WHAT IT DOES: holds a note naming the repeated lines, and hands it to the agent at the person's
 // next message (hooks/hand-back.mjs). It never sends the turn back: no check can un-send a message
@@ -14,11 +14,17 @@
 //
 // HOW A REPEAT IS MEASURED: content words (small words dropped, endings trimmed). A line of eight
 // content words or more counts as restated when 60% of them turn up again. No model call.
+//
+// WHAT IT DOES NOT SEE: a repeat put in other words, a repeat in a language other than English (its
+// word lists are English), and a question asked more than three turns back. In a long closing message
+// the words of an earlier line can turn up again scattered over several lines, and that counts.
 
-import { readInput, readText, records, turnEvents, isTyped, textOf, holdNote, log, runGuard } from './lib/io.mjs';
-import { restated, ownLines, bare, contentWords } from './lib/words.mjs';
+import path from 'node:path';
+import { readInput, readText, records, turnEvents, isTyped, textOf, holdNote, stateDir, log, runGuard } from './lib/io.mjs';
+import { restated, ownLines, bare, contentWords, sentences } from './lib/words.mjs';
 
-const isQuestion = (l) => /\?\s*$/.test(bare(l)) && contentWords(l).length >= 5;
+const isQuestion = (l) => /\?[\s*_)]*$/.test(bare(l)) && contentWords(l).length >= 5;
+const questionsIn = (text) => ownLines(text).flatMap(sentences).filter(isQuestion);
 
 /** Questions the agent asked in earlier turns, newest turn first, up to `turns` turns back. */
 function earlierQuestions(transcriptText, turns = 3) {
@@ -29,7 +35,7 @@ function earlierQuestions(transcriptText, turns = 3) {
     const d = recs[i];
     if (d.isSidechain === true) continue;
     if (d.type === 'user' && isTyped(d)) { seenTyped += 1; continue; }
-    if (seenTyped >= 1 && d.type === 'assistant') out.push(...ownLines(textOf(d)).filter(isQuestion));
+    if (seenTyped >= 1 && d.type === 'assistant') out.push(...questionsIn(textOf(d)));
   }
   return out;
 }
@@ -40,9 +46,15 @@ export function findings(transcriptText) {
   const close = texts[texts.length - 1];
   const earlierLines = texts.slice(0, -1).flatMap(ownLines);
   const within = restated(earlierLines, close);
-  const closeQuestions = ownLines(close).filter(isQuestion);
+  const closeQuestions = questionsIn(close);
   const across = closeQuestions.length ? restated(earlierQuestions(transcriptText), closeQuestions.join('\n'), { minWords: 5, share: 0.7 }) : [];
-  return [...within.map((line) => ({ kind: 'within', line })), ...across.map((line) => ({ kind: 'across', line }))];
+  return [...new Set(within)].map((line) => ({ kind: 'within', line })).concat([...new Set(across)].map((line) => ({ kind: 'across', line })));
+}
+
+/** Whether this note is already waiting: a turn sent back by another guard stops twice. */
+function alreadyHeld(session, note) {
+  const file = path.join(stateDir() ?? '', `notes-${String(session || 'none').replace(/[^\w-]/g, '_')}.jsonl`);
+  return records(readText(file)).some((n) => n.hook === 'said-once' && n.text === note);
 }
 
 runGuard(import.meta.url, () => {
@@ -54,6 +66,7 @@ runGuard(import.meta.url, () => {
   if (!found.length) return;
   const lines = found.slice(0, 6).map((f) => `  ${f.kind === 'across' ? '(asked in an earlier turn) ' : ''}"${f.line.slice(0, 200)}"`).join('\n');
   const note = `Your last reply repeated what you had already told the person:\n${lines}\nThey read it twice. From now on each line is said once: a closing message carries only what is new, and a question already asked is not asked again until they answer it.`;
+  if (alreadyHeld(input.session_id, note)) return;
   holdNote(input.session_id, 'said-once', note);
   log('said-once', 'note', note, input);
 });

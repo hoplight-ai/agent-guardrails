@@ -24,4 +24,27 @@ t.ok('the off phrase typed alone switches it off', check('The repo builds.', 'TE
 t.ok('the off phrase in a sentence does not', /repo/.test(check('The repo builds.', 'is TECHNICAL MODE on?').note));
 t.ok('configured words are added', /widget \(say "tool"\)/.test(check('The widget is faster.', 'x', withConfig({ plainWords: { widget: 'tool' } })).note));
 t.ok('em dash rule can be switched off', check('Twice as fast \u2014 nice.', 'x', withConfig({ noEmDash: false })).note === '');
+
+const PATHS = ['config.json?', '**config.json**', '_config.json_', '"config.json"', "config.json's", '[config.json](https://example.com/x)', '~/Documents/reports', 'hooks/lib/', 'src/export', 'src/export/stream?',
+  '/etc/hosts', './run', 'config.js', 'billing/export.ts', 'main.go', 'main.rs', 'site.scss', '.env', '.gitignore'];
+for (const p of PATHS) t.ok(`a path is noted: ${p}`, /file names or paths/.test(check(`We use ${p} here`).note));
+const NOT_PATHS = ['and/or', '24/7', '12/24/2026', 'N/A', 'km/h', 'test/production', 'app/website', 'Node.js', 'Next.js', 'example.com/pricing', 'www.example.com/about', 'example.com.', 'a@b.md', 'e.g. this',
+  'the /help command', '[the guide](docs/guide.md)', 'the ``src/a.ts`` setting', 'https://example.org/wiki/A_(b)/c', 'report.txt'];
+for (const p of NOT_PATHS) t.ok(`not a path: ${p}`, check(`We use ${p} here`).note === '');
+
+for (const w of ['repositories', 'merged', 'merging', 'rebased', 'refactored', 'refactoring']) t.ok(`another form of the word is noted: ${w}`, /engineering words/.test(check(`They ${w} it today.`).note));
+t.ok('a word with an everyday meaning is left alone', check('We are committed to Friday.').note === '');
+t.ok('an em dash after a link is noted', /em dashes/.test(check('See https://example.com\u2014then go.').note));
+
+const F = '```';
+t.ok('code in three backticks at the start of a line hides nothing after it', /config\.json/.test(check(`${F}npm test${F} passes.\nI changed config.json today.`).note));
+t.ok('a code block inside a list item ends where it closes', /config\.json/.test(check(`- ${F}\n  npm test\n  ${F}\nI changed config.json today.`).note));
+t.ok('a longer fence is not closed by a shorter one', check(`${F}\`md\n${F}\nsrc/a.ts\n${F}\n${F}\`\nIt is fast.`).note === '');
+t.ok('an opening fence inside a code block does not close it', check(`${F}\n${F}js\nsrc/a.ts\n${F}\nIt is fast.`).note === '');
+t.ok('a code block that never closes hides the rest', check(`${F}\nsrc/a.ts`).note === '');
+
+t.ok('an off phrase of the wrong type leaves the default one working', check('The repo builds.', 'TECHNICAL MODE', withConfig({ plainOffPhrase: null })).note === '');
+const began = Date.now();
+for (const r of ['a/', 'a.', '_', '../', 'src/', 'a-', '``a', 'a.com/', '[](']) check(r.repeat(100000 / r.length));
+t.ok('100 KB replies are read quickly', Date.now() - began < 8000);
 t.done();

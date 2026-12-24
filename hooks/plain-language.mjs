@@ -2,8 +2,14 @@
 // plain-language: Stop.
 //
 // WHAT IT CATCHES: a reply written for an engineer when the person reading it is not one: file names
-// and paths in the sentences, engineering words with a plain equivalent, and em dashes. Code blocks
-// and text in backticks are not read; a reply may show code, it may not talk in it.
+// and paths in the sentences, engineering words with a plain equivalent, and em dashes. Fenced
+// code blocks, text in backticks and web addresses are not read; a reply may show code, it may not
+// talk in it.
+//
+// WHAT COUNTS AS A PATH: a name with a code file's ending, or a name with a slash that starts at a
+// root (/a/b, ./ or ~/), ends in a slash after two parts, or sits in a common code folder (src, lib,
+// hooks, scripts, node_modules). "and/or" and "app/website" are words. Code indented by four spaces
+// is read like any other line.
 //
 // WHAT IT DOES: holds a note listing what it found and hands it to the agent at the person's next
 // message (hooks/hand-back.mjs). It never sends the turn back: the reply already reached the person,
@@ -26,16 +32,29 @@ export const DEFAULT_WORDS = {
   idempotent: 'safe to run twice', endpoint: 'address', payload: 'data', schema: 'table layout', 'CI': 'automatic checks',
   merge: 'combine', rebase: 'replay the changes', commit: 'saved change', 'stack trace': 'error details', 'null': 'empty',
 };
-const PATH = /(?:^|[\s(])((?:\.{0,2}\/)?[\w.-]+\/[\w./-]*[\w-]|[\w-]+\.(?:mjs|cjs|js|ts|tsx|jsx|py|json|md|sh|yml|yaml|toml|sql|css|html))(?=$|[\s),.;:])/g;
+// Forms of a default word that adding s or es does not give.
+const FORMS = { repository: 'repositories', merge: 'merged|merging', rebase: 'rebased|rebasing', refactor: 'refactored|refactoring' };
+// What a sentence may hold and still be plain: code spans, link targets, web addresses, product names.
+const NOT_READ = [/``[^\n]*?``|`[^`]*`/g, /\]\([^()\s]*\)/g, /https?:\/\/[^\s\u2014]+/g,
+  /(?<![\w.-])[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|dev|app|co)\/[^\s\u2014]*/g, /\b(?:Node|Next|Vue|Nuxt|React|Express|Three|D3|Chart)\.js\b/g];
+const PATH = new RegExp('(?<![A-Za-z0-9./~@-]|__)(' + [
+  String.raw`(?:~|\.{1,2})/[\w./-]*\w/?`, String.raw`/[\w.-]+/[\w./-]*\w/?`, String.raw`(?:src|lib|hooks|node_modules|scripts)/[\w./-]*\w/?`,
+  String.raw`(?:[\w.-]+/){2,}(?!\w)`, String.raw`(?:[\w.-]+/)*[\w.-]*\w\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|json|md|sh|yml|yaml|toml|sql|s?css|html)`, String.raw`\.(?:env|gitignore)`,
+].join('|') + String.raw`)(?![A-Za-z0-9/-]|\.\w)`, 'g');
 
 export function findings(reply, cfg) {
   const words = { ...DEFAULT_WORDS, ...(cfg.plainWords ?? {}) };
-  const lines = ownLines(reply).map((l) => l.replace(/`[^`]*`/g, ' ').replace(/https?:\/\/\S+/g, ' '));
+  const lines = ownLines(reply).map((l) => NOT_READ.reduce((text, re) => text.replace(re, ' '), l));
   const text = lines.join('\n');
   const out = [];
   const paths = [...new Set([...text.matchAll(PATH)].map((m) => m[1]))];
   if (paths.length) out.push(`file names or paths in the sentences: ${paths.slice(0, 5).join(', ')}. Say what the thing is or does instead.`);
-  const jargon = Object.keys(words).filter((w) => new RegExp(`(^|[^\\w])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(s|es)?(?=$|[^\\w])`, w === w.toUpperCase() ? '' : 'i').test(text));
+  const used = (w) => {
+    const word = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const forms = Object.hasOwn(FORMS, w) ? `|${FORMS[w]}` : '';
+    return new RegExp(`(^|[^\\w])(${word}(s|es)?${forms})(?=$|[^\\w])`, w === w.toUpperCase() ? '' : 'i').test(text);
+  };
+  const jargon = Object.keys(words).filter(used);
   if (jargon.length) out.push(`engineering words: ${jargon.slice(0, 6).map((w) => `${w} (say "${words[w]}")`).join(', ')}.`);
   if (cfg.noEmDash !== false && text.includes('\u2014')) out.push('em dashes. Use a comma, a colon or a full stop.');
   return out;

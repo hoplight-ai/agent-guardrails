@@ -42,4 +42,47 @@ t.ok('an Edit keeps the file\'s declaration', passed(run('rule-needs-check', { t
 fs.writeFileSync(path.join(TMP, 'CLAUDE.md'), '# Notes\n\nThe build took 4 minutes.\n');
 t.ok('an Edit that adds a rule is refused', denied(run('rule-needs-check', { tool_name: 'Edit', tool_input: { file_path: path.join(TMP, 'CLAUDE.md'), old_string: 'The build took 4 minutes.', new_string: 'Always build twice.' }, cwd: TMP })));
 t.ok('a configured list replaces the default', passed(run('rule-needs-check', write('CLAUDE.md', 'Never push.\n'), withConfig({ ruleFiles: ['policy/*.md'] }))));
+const claude = (content) => run('rule-needs-check', write('CLAUDE.md', content));
+const MARKED = ['Do **not** push to main.', 'You **must** run the tests.', '**You** must run the tests.', 'Agents **must** **not** push.', 'Don’t push to main.', 'You don’t push to main.'];
+for (const r of MARKED) t.ok(`bold and curly apostrophes do not hide a rule: ${r}`, denied(claude(`# N\n\n${r}\n`)));
+for (const r of ['+ Never push to main.', '- [ ] Never push to main.', '  * [x] Always run the tests.']) t.ok(`a rule in any list form is refused: ${r}`, denied(claude(`${r}\n`)));
+
+const PAST = ['Never got a reply from the server.', 'The agent never replied to the second ping.', 'A script never ran on Tuesday.', 'Tried three times; never worked.', 'Result: never reached the queue.',
+  'We always saw a 500 after the restart.', 'The commit never made it to the remote.', 'The key **never** worked.', '- [x] Shipped the export.'];
+for (const r of PAST) t.ok(`what happened passes: ${r}`, passed(claude(`# Notes\n\n${r}\n`)));
+const STILL = ['Never proceed without approval.', 'Every commit is always signed.', 'Always embed the logo.', 'Never seed the live database.', 'Never committed secrets, please.', 'An agent never exceeds its scope.', '- Setup\n\n    Never push to main.'];
+for (const r of STILL) t.ok(`an order that looks like the past is refused: ${JSON.stringify(r)}`, denied(claude(`${r}\n`)));
+
+fs.writeFileSync(path.join(TMP, 'hooks', 'b.mjs'), '// a check\n');
+fs.symlinkSync(path.join(TMP, 'hooks', 'b.mjs'), path.join(TMP, 'hooks', 'link.mjs'));
+const named = (fm) => claude(`---\n${fm}\n---\nNever push to main.\n`);
+for (const n of ['.', 'hooks', '/', 'CLAUDE.md']) t.ok(`a folder or the file itself is not a check: ${n}`, denied(named(`enforced_by: ${n}`)));
+const DECLARED = ['enforced_by:\n  - hooks/no-push.mjs\n  - "hooks/b.mjs"', 'enforced_by:\n- hooks/no-push.mjs\ndescription: x', 'enforced_by: hooks/no-push.mjs  # the push guard', 'enforced_by: ["hooks/no-push.mjs", hooks/b.mjs]',
+  'enforced_by:\n  hooks/no-push.mjs', 'enforced_by: hooks/link.mjs', `enforced_by: ${path.join(TMP, 'hooks', 'b.mjs')}`];
+for (const fm of DECLARED) t.ok(`a declaration in valid YAML passes: ${JSON.stringify(fm.replace(TMP, ''))}`, passed(named(fm)));
+for (const fm of ['enforced_by:\n  - hooks/no-push.mjs\n  - hooks/ghost.mjs', 'enforced_by:\ndescription: x', 'enforced_by: # later']) t.ok(`a declaration that names no real check is refused: ${JSON.stringify(fm)}`, denied(named(fm)));
+
+const FENCES = ['```npm test``` runs the tests.', '~~~\n```\nx\n~~~', '````md\n```\nx\n````', '```js title\nx\n```'];
+for (const f of FENCES) t.ok(`a rule after this is read: ${JSON.stringify(f)}`, denied(claude(`${f}\n\nNever push to main.\n`)));
+t.ok('a rule inside a longer fence is not read', passed(claude('````\n```\nx\n```\nNever push to main.\n````\n')));
+
+const edit = (before, old_string, new_string) => {
+  fs.writeFileSync(path.join(TMP, 'CLAUDE.md'), before);
+  return run('rule-needs-check', { tool_name: 'Edit', tool_input: { file_path: path.join(TMP, 'CLAUDE.md'), old_string, new_string }, cwd: TMP });
+};
+t.ok('a dollar sign in an Edit is plain text', denied(edit('Log line: ready.\n', 'ready.', 'Run it at the `$`. Never push to `main`.')));
+const CRLF = '---\r\nenforced_by: hooks/no-push.mjs\r\n---\r\nNever push.\r\n';
+t.ok('an Edit across Windows line ends is applied', denied(edit(CRLF, 'enforced_by: hooks/no-push.mjs\n---', 'enforced_by: hooks/ghost.mjs\n---')));
+t.ok('a good Edit across Windows line ends passes', passed(edit(CRLF, 'enforced_by: hooks/no-push.mjs\n---', 'enforced_by: hooks/b.mjs\n---')));
+
+for (const f of ['/Users/sample/.claude/agents/reviewer.md', '/Users/sample/.claude/rules/r.md', 'app/.claude/commands/ship.md', 'CLAUDE.local.md']) {
+  t.ok(`watched: ${f}`, denied(run('rule-needs-check', { tool_name: 'Write', tool_input: { file_path: path.resolve(TMP, f), content: 'Never push.\n' }, cwd: TMP })));
+}
+for (const f of ['docs/claude.md', 'docs/agents.md']) t.ok(`not watched: ${f}`, passed(run('rule-needs-check', write(f, 'Never push.\n'))));
+for (const v of ['CLAUDE.md', null]) t.ok(`ruleFiles as ${JSON.stringify(v)} still watches`, denied(run('rule-needs-check', write('CLAUDE.md', 'Never push.\n'), withConfig({ ruleFiles: v }))));
+{
+  const began = Date.now();
+  claude(`x${' '.repeat(100000)}y\n`);
+  t.ok('a long run of spaces is read quickly', Date.now() - began < 2000);
+}
 t.done();

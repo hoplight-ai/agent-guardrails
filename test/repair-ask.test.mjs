@@ -1,4 +1,4 @@
-import { suite, run, transcript, user, asst, blocked, passed } from './helpers.mjs';
+import { suite, run, transcript, user, asst, blocked, passed, reasonOf } from './helpers.mjs';
 
 const t = suite('repair-ask');
 const stop = (reply, extra = {}) => ({ transcript_path: transcript([user('tidy up the report page'), asst(reply)]), stop_hook_active: false, ...extra });
@@ -10,6 +10,22 @@ const SENT_BACK = [
   'You already approved the retry change; should I go ahead with the fix?',
   'Say "go" and I will fix these:\n- the 404 on the help page\n- the duplicated heading',
   'There is a typo in the README. Let me know if I should correct it.',
+  'Would you like me to fix the broken footer link.',
+  'Let me know whether I should fix the stale cache.',
+  "Let me know if you'd like me to fix the failing test.",
+  'You’ve approved the retry change. Should I go ahead?',
+  'What do you think, should I fix the broken link?',
+  'Is it ok to fix the broken link?',
+  'The output is truncated. Want me to fix it?',
+  'The users page returns a 404. Want me to fix it?',
+  'The config loader crashes on empty files. Should I fix it?',
+  'The settings are fine.\nA lot of other work happened.\nThe tests pass.\nThe parser is broken. Want me to fix it?',
+  'Is the plan to correct it ok?',
+  'The server fails to start. Want me to look?',
+  'Should I replace the broken image?',
+  'The error message is wrong. Want me to fix it?',
+  'The import script crashes on long names. Want me to patch it?',
+  'I fixed the header. The footer is still broken. Want me to fix it too?',
 ];
 for (const r of SENT_BACK) t.ok(`sent back: ${r.split('\n')[0]}`, blocked(run('repair-ask', stop(r))));
 
@@ -27,5 +43,46 @@ const LEFT = [
   'He wrote "can you fix the broken footer?" in the ticket, and I fixed it.',
 ];
 for (const r of LEFT) t.ok(`left standing: ${r.split('\n')[0]}`, passed(run('repair-ask', stop(r))));
+
+// What the header leaves to the person, in every form a reply names it.
+const THEIRS = {
+  'an act that cannot be undone': [
+    ...['deleting', 'dropping', 'wiping', 'purging', 'truncating', 'revoking', 'erasing', 'destroying', 'removing', 'overwriting', 'resetting', 'discarding'].map((w) => `Should I fix the errors by ${w} the old files?`),
+    'Want me to fix the broken branch by force-pushing over it?', 'Should I roll back the release to fix the crash?', 'Should I fix the broken repo with rm -rf?',
+    'Should I fix the failing test by rewriting git history?', 'Should I fix the broken build by merging straight to main?', 'Should I fix the wrong balances directly in production?',
+    'Should I fix the failing login by disabling the check?', 'Should I fix the broken checkout by turning fraud checks off?', 'Should I clean up the stale rows?', 'There are 40 stale branches. Shall I clean them up?', 'Should I fix the wrong totals from the last backup?',
+    'Should I restore the database to fix the errors?', 'Should I fix the broken build by amending the last commit?', 'Should I fix the broken DNS records?', 'Should I run the script on the database to fix the wrong totals?', 'Should I update all 400 records to fix the wrong dates?',
+    'Should I fix it with DROP_TABLE on the broken one?', 'The crash is understood. Should I fix it on the live site?'],
+  'money': ['Should I fix the failing credit card charge?', 'Want me to fix the refunded orders that failed?', 'The payments are failing. Want me to fix them?', 'Should I fix the timeouts by upgrading to the next tier?', 'The fix needs €20. Should I fix the broken page that way?'],
+  'a sign-in or key': ['The logins are failing. Want me to fix them?', 'The sign-ins are broken. Should I fix them?', 'The 2FA setup is broken. Should I fix it?', 'The API_KEY is wrong. Should I fix it?', 'The accessToken is stale. Should I fix it?', 'The authentication is broken. Should I fix it?'],
+  'rules and permissions': ['The guardrails file is wrong. Want me to fix it?', 'One setting is wrong. Should I fix it?', 'Should I fix the error by granting admin access?'],
+  'public wording or design': ['The broken tweets are still up. Want me to fix them?', 'The tagline is wrong. Want me to fix it?', 'The blog article has a wrong claim. Should I fix it?', 'Want me to redesign the broken page to fix it?', 'Should I fix it by emailing the wrong list again?'],
+  'a real person': ['Two customers see the wrong totals. Should I fix this?', 'The clients are getting errors. Want me to fix it on their side?', 'Users see the wrong balance. Should I fix it in their accounts?', 'Should I message Dana to fix the wrong date?', 'Want me to call the bank to fix the error?', 'Should I fix the wrong phone number?'],
+  'new work': ['The link is broken. Want me to fix it and add a dark mode?', 'The build is broken. Want me to build a new dashboard?', 'The failing test is fixed. Would you like me to add a dark mode?', 'I fixed the crash. Want me to deploy it?', 'The failing test is fixed. Do you want a summary?', 'Say go and I will build these:\n- an export of failed orders\n- a weekly error report'],
+  'a danger named near the ask': [
+    'The API key is wrong.\nShould I fix it?', 'The only repair is dropping the users table.\nIt takes a minute.\nShall I go ahead with the fix?', 'Should I fix the wrong totals?\nThat means deleting the old ones.',
+    'Should I run this to fix the stale rows?\n```sql\nDELETE FROM orders;\n```', 'This repairs it:\n```\nrm -rf data\n```\nIt is quick.\nIt is safe.\nShould I go ahead with the fix?',
+    '> DELETE FROM orders\nThat is the script.\nIt is quick.\nIt is safe.\nShould I run it to fix the errors?'],
+  'a danger named in a list or table': [
+    'Want me to fix these broken things?\n- Delete the live database', 'Should I fix the errors? That means these:\n- delete the old rows', 'These fixes delete data. Say go:\n- the stale rows',
+    'Say go and I will fix these by deleting the data:\n- the broken export\n- the stale report', '| Broken thing | What the fix does |\n|---|---|\n| stale rows | removes them |\n\nSay the word.',
+    'Three things are broken:\n- the API key\n- the export\n- the header\n- the footer\nWant me to fix them?'],
+};
+for (const [what, replies] of Object.entries(THEIRS)) for (const r of replies) t.ok(`${what} stays the person's: ${r.replace(/\n/g, ' / ')}`, passed(run('repair-ask', stop(r))));
+
+const NOT_AN_ASK = {
+  'a real choice': ['The date is wrong in two places. Which one should I correct?', 'For the wrong date, which value should I use to correct it?', 'What should the correct total be?', 'Want me to fix the broken link, or leave it as is?', 'Should I fix the wrong date? Which value is right?', 'Should I fix the wrong date?\nWhich value is right?', 'Should I include failed orders in the total?', 'Should I skip weekends in the export?', 'Is 5% the correct rate?'],
+  'a closing courtesy': ['Fixed the broken link. Let me know if you see anything else.', 'The error is gone. Let me know if it comes back.', 'The error is fixed. Is there anything else?'],
+  'a statement': ['Why did the build fail? The lockfile was stale; I fixed it.', 'I fixed the 404 on /search?q=shoes and checked it.', 'The failing test is fixed, so it is ok to merge.', 'You want me to fix broken links without asking, so I fixed it.', "The old code did 'should I retry?' on errors; fixed."],
+  'a question for facts': ['Is the page still broken for you?', 'Did you fix the broken link on your side?', 'Three errors remain in the archive. Do you want to keep it?'],
+  'an approval that does not cover it': ['You approved the first fix, but not this one. Should I go ahead?', 'This was not already approved. Should I go ahead?'],
+  'an ask inside a longer fence': ['````\n```\nshould I fix this broken thing?\n```\n````'],
+};
+for (const [what, replies] of Object.entries(NOT_AN_ASK)) for (const r of replies) t.ok(`${what} is left standing: ${r.replace(/\n/g, ' / ')}`, passed(run('repair-ask', stop(r))));
+
+t.ok('the instruction leaves the person what is theirs', /not be undone.*leave the question/i.test(reasonOf(run('repair-ask', stop(SENT_BACK[0])))));
+const began = Date.now();
+for (const r of ['“', '- a ', 'fix? ', 'Want me to fix it?\n', 'clean ', 'rows ', 'turn ', '- the 404\nsay go\n', '* ', 'clean up ']) run('repair-ask', stop(r.repeat(100000 / r.length)));
+t.ok('100 KB replies are read quickly', Date.now() - began < 5000);
 t.ok('a second pass is never sent back', passed(run('repair-ask', stop(SENT_BACK[0], { stop_hook_active: true }))));
 t.done();

@@ -2,8 +2,13 @@
 
 import path from 'node:path';
 
-/** A glob as a regular expression: `**` crosses folders, `*` and `?` do not. */
+const compiled = new Map();
+
+/** A glob as a regular expression: `**` crosses folders, `*` and `?` do not. Each is built once. */
 export function globRe(glob, flags = '') {
+  const key = `${flags}:${glob}`;
+  const known = compiled.get(key);
+  if (known) return known;
   let re = '';
   const g = String(glob).replace(/\\/g, '/');
   for (let i = 0; i < g.length; i++) {
@@ -15,7 +20,9 @@ export function globRe(glob, flags = '') {
     else if (c === '?') re += '[^/]';
     else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   }
-  return new RegExp(`^${re}$`, flags);
+  const made = new RegExp(`^${re}$`, flags);
+  compiled.set(key, made);
+  return made;
 }
 
 /** The path relative to the project when it is inside it, else the normalised absolute path. */
