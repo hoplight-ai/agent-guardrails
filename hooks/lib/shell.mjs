@@ -56,7 +56,7 @@ export function parseShell(source) {
     list(close, false);
     depth -= 1;
     i = Math.min(i + 1, end);
-    w.subs.push({ start: s, end: i, from, to: out.length });
+    w.subs.push({ start: s, end: i, from, to: out.length, tick: close === '`' });
     w.text += src.slice(s, i);
   }
 
@@ -288,7 +288,7 @@ export function gitVerbAt(args) {
 /** Whether a word is only text: nothing expanded, or a quoted here-document handed to cat and nothing else. */
 function onlyText(w, commands) {
   if (!w.live) return true;
-  if (w.subs.length !== 1 || /\$\{/.test(w.text.replace(/\$\([\s\S]*\)/, ''))) return false;
+  if (w.subs.length !== 1 || w.subs[0].tick || /\$\{/.test(w.text.replace(/\$\([\s\S]*\)/, ''))) return false;
   const inner = commands.slice(w.subs[0].from, w.subs[0].to);
   const c = inner[0];
   return inner.length === 1 && c.words.length === 1 && c.words[0].text === 'cat' && c.redirects.length === 1 && c.heredocs.length === 1 && c.heredocs[0].quoted && c.heredocs[0].closed;

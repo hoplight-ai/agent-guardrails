@@ -110,10 +110,10 @@ const COMMANDS = {
   'a command after a message whose here-document ends oddly': [denied, [
     'git commit -m "$(cat <<\'EOF\'\nfix login\nEOF)" && git push --force origin main', 'gh pr create --title t --body "$(cat <<\'EOF\'\nx\nEOF)" && git branch -D feature',
     'git commit -F - <<\'EOF\'\r\nfix login\r\nEOF\r\ngit push --force origin main\r\n', 'git commit -m "$(cat <<\'EOF\'\r\nfix\r\nEOF\r\n)"; rm -rf src',
-    'git commit -F - <<\'EOF\'\nfix\nEOF.\ngit push --force',
+    'git commit -F - <<\'EOF\'\nfix\nEOF.\ngit push --force', 'git commit -m "`cat <<\'EOF\'\nfix\n\tEOF\n`"\ngit push --force\ncat <<\'EOF\'\nz\nEOF',
   ]],
   'a source folder under a build name': [denied, ['rm -rf packages/build/src', 'rm -rf src/target/models', 'rm -rf tmp/uploads']],
-  'a search of a folder named supabase': [passed, ['grep -rn "drop table" supabase', 'rg "DROP TABLE" supabase docs', 'git log -S "drop table" -- supabase']],
+  'a search for SQL words': [passed, ['psql "$DB" -c "SELECT query FROM pg_stat_statements WHERE query ILIKE \'%delete from%\'"', 'grep -rn "drop table" supabase', 'rg "DROP TABLE" supabase docs', 'git log -S "drop table" -- supabase']],
   'words about a command in a message': [passed, [
     'git commit -am "explain why git push --force was wrong"', 'git commit -m "fix: docs; git push --force is gone"', 'git commit -m "docs: warn\n\nNever run git push --force on main."',
     'git commit -m "$(cat <<\'EOF\'\ndocs: warn\n\nNever run git push --force.\nEOF\n)"', 'gh pr create --title "docs" --body "$(cat <<\'EOF\'\n- Refuses rm -rf src\nEOF\n)"',
@@ -141,12 +141,13 @@ const QUERIES = {
     "DELETE FROM a WHERE n='it\\'s'; DELETE FROM users",
   ]],
   'a comment mark inside a string': [denied, ["SELECT '--'; DROP TABLE users", "SELECT 'http://x -- y'; DELETE FROM users", "SELECT '/*'; DROP TABLE users; SELECT '*/'"]],
-  'SQL run from a string': [denied, ['DO $$ BEGIN DELETE FROM users; END $$', "DO $$ DECLARE q text; BEGIN q := 'DELETE FROM users'; EXECUTE q; END $$", "SELECT exec_sql('DROP TABLE users')", "DO $$ BEGIN EXECUTE 'DROP TABLE users'; END $$"]],
+  'SQL run from a string': [denied, ['DO $$ BEGIN\n DELETE FROM users -- all rows, no where needed\n ;\nEND $$', "DO $$ BEGIN IF (SELECT 1 FROM a WHERE x=1) THEN q = 'DELETE FROM users'; EXECUTE q; END IF; END $$", 'DO $$ BEGIN DELETE FROM users; END $$', "DO $$ DECLARE q text; BEGIN q := 'DELETE FROM users'; EXECUTE q; END $$", "SELECT exec_sql('DROP TABLE users')", "DO $$ BEGIN EXECUTE 'DROP TABLE users'; END $$"]],
   'a harmless query': [passed, [
     'INSERT INTO t(id,a) VALUES (1,2) ON CONFLICT (id) DO UPDATE SET a = excluded.a', 'CREATE TABLE b (a int REFERENCES t(id) ON UPDATE SET NULL)', "UPDATE t SET note=':)' WHERE id=1",
     "UPDATE t SET note=';' WHERE id=1", 'WITH d AS (DELETE FROM u WHERE id=1 RETURNING *) SELECT * FROM d', 'SELECT TRUNCATE(price,2) FROM p', 'ALTER SESSION SET x=1',
     '/* DROP TABLE a; */ select 1', "UPDATE posts SET body=$$it's fine$$ WHERE id=1", "UPDATE posts SET body=$b$it's; fine$b$ WHERE id=1", "UPDATE t SET a=E'it\\'s' WHERE id=1",
-    "SELECT query FROM pg_stat_statements WHERE query ILIKE '%delete from%'", "SELECT id FROM logs WHERE q = 'delete from users'",
+    "SELECT query FROM pg_stat_statements WHERE query ILIKE '%delete from%'", "SELECT id FROM logs WHERE q = 'delete from users'", "SELECT id FROM logs WHERE q IN ('a', 'delete from users')",
+    "SELECT id FROM logs WHERE q <> 'delete from users'", "SELECT id FROM logs WHERE q LIKE E'%delete from%'", 'CREATE FUNCTION f() RETURNS int AS $$ -- we used to drop table cache here\n/* truncate is slow */ select 1 $$ LANGUAGE sql',
   ]],
 };
 for (const [what, [check, list]] of Object.entries(QUERIES)) for (const q of list) t.ok(`${what} ${check === denied ? 'is refused' : 'passes'}: ${q}`, check(run('irreversible', sql(q), cfg)));

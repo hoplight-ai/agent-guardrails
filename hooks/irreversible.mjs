@@ -119,12 +119,18 @@ function statements(sql, backslash) {
   const out = [{ text: '', bare: '' }];
   const string = backslash ? String.raw`'(?:[^'\\]|\\[\s\S])*'?` : String.raw`'[^']*'?`;
   const token = new RegExp(String.raw`--[^\n]*|/\*[\s\S]*?\*/|\b[eE]'(?:[^'\\]|\\[\s\S])*'?|${string}|"[^"]*"?|\$(\w*)\$[\s\S]*?\$\1\$|;|[^-/'";$eE]+|[\s\S]`, 'g');
-  for (const [piece] of sql.matchAll(token)) {
+  for (const [piece, tag] of sql.matchAll(token)) {
     const now = out[out.length - 1];
     if (piece === ';') out.push({ text: '', bare: '' });
-    else if (piece.startsWith('--') || piece.startsWith('/*')) { now.text += ' '; now.bare += ' '; } else {
+    else if (tag !== undefined) {
+      // $$ text $$: the body of a DO block or a function is SQL that runs; anywhere else it is a value.
+      if (/^\s*(?:do|create)\b/i.test(now.bare)) now.body = true;
+      const mark = tag.length + 2;
+      now.text += statements(piece.slice(mark, -mark), backslash).map((x) => x.text).join(';');
+      now.bare += "''";
+    } else if (piece.startsWith('--') || piece.startsWith('/*')) { now.text += ' '; now.bare += ' '; } else {
       now.text += piece;
-      now.bare += /^[eE]?'|^\$\w*\$/.test(piece) ? "''" : piece[0] === '"' ? '""' : piece;
+      now.bare += /^[eE]?'/.test(piece) ? "''" : piece[0] === '"' ? '""' : piece;
     }
   }
   return out;
@@ -133,18 +139,18 @@ function statements(sql, backslash) {
 /** Without the strings a WHERE compares against: `WHERE q ILIKE '%delete from%'` looks for words. */
 function searched(text) {
   const at = text.search(/\bwhere\b/i);
-  return at < 0 ? text : text.slice(0, at) + text.slice(at).replace(/(?:\bi?like|(?<!:)=|~\*?)\s*'[^']*'/gi, ' ');
+  return at < 0 ? text : text.slice(0, at) + text.slice(at).replace(/(?:\bi?like|<>|(?<!:)=|~\*?)\s*[eE]?'[^']*'|\bin\s*\([^()]*\)/gi, ' ');
 }
 
 export function sqlVerdict(query) {
   const sql = String(query);
   // Some databases read \' as a quote inside a string and some do not: refuse on either reading.
   for (const backslash of sql.includes("\\'") ? [false, true] : [false]) {
-    for (const { text, bare } of statements(sql, backslash)) {
+    for (const { text, bare, body } of statements(sql, backslash)) {
       const what = judge(text) ?? everyRow(bare);
       if (what) return what;
       // SQL held in a string can still be run (`EXECUTE '…'`), so with none outside, the string is judged.
-      if (!ROW_CHANGES.some(([, re]) => bare.search(re) >= 0)) for (const s of searched(text).split(';')) { const w = everyRowLoose(s); if (w) return w; }
+      if (!ROW_CHANGES.some(([, re]) => bare.search(re) >= 0)) for (const s of (body ? text : searched(text)).split(';')) { const w = everyRowLoose(s); if (w) return w; }
     }
   }
   return null;
@@ -158,7 +164,7 @@ function inlineSql(cmd, commands) {
   if (/\b(?:psql|sqlite3|mysql|supabase\s+db\s+execute)\b/.test(cmd)) {
     // `--dbname` is a flag, so only `--` before a space, or starting a line, opens a comment here.
     for (const s of cmd.replace(/(?:^[ \t]*--|--(?=\s|$))[^\n]*/gm, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ').split(';')) {
-      const what = judge(s) ?? everyRowLoose(s);
+      const what = judge(s) ?? everyRowLoose(searched(s));
       if (what) return what;
     }
   }

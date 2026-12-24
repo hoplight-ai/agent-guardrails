@@ -69,12 +69,13 @@ You need Node 22 or newer on the path your agent runs with.
 3. Copy [`examples/guardrails.json`](examples/guardrails.json) to `.claude/guardrails.json` and
    choose your phrases. The irreversible-action guard, the rulebook lock and the helper-model guard
    have **no default phrase**: until you set one (`unlockPhrase`, `rulebookPhrase`, `modelPhrase`),
-   nothing can unlock them, and they refuse with the reason.
+   nothing can unlock them, and they refuse with the reason. Make this copy yourself: once step 2 is
+   in place the rulebook lock stops an agent from writing that file.
 
 4. Run `npm test` inside `agent-guardrails` to see it green on your machine.
 
 Each guard reads the JSON the harness passes on stdin and answers in the harness's own format.
-Every refusal, ask and note is logged one line at a time to `.claude/guardrails-log.jsonl` (when
+Every refusal, ask and held note is logged one line at a time to `.claude/guardrails-log.jsonl` (when
 the `.claude` folder exists), so misfires can be counted and tuned. The log holds
 recipients and the opening words of messages, so add `.claude/guardrails-log.jsonl` to your
 `.gitignore`.
