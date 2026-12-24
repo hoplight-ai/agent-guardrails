@@ -36,10 +36,9 @@ const NOSPACE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=
 const norm = (s) => String(s).normalize('NFC').toLowerCase().replace(/['’‘]/g, '').replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
   .replace(NOSPACE, ' $& ').replace(/\s+/g, ' ').trim();
 const wordCount = (s) => s.replace(NOSPACE, ' ').split(' ').filter(Boolean).length + (s.match(NOSPACE)?.length ?? 0) / 2;
-// The most one line of a quotation may hold, and the most blank space around the colon: without a
-// bound, text with many labels and no closing mark takes time that grows with the square of its length.
+// The most one line of a quotation may hold: without a bound, text with many labels and no closing
+// mark takes time that grows with the square of its length.
 const LINE_MAX = 4000;
-const GAP_MAX = 200;
 export const TOO_LONG = '(a quotation that runs past 4,000 characters on one line: too long to check)';
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -51,16 +50,16 @@ export function attributedQuotes(text, labels, code = false) {
   // A quote over several lines opens and closes on a word and has no blank line in it. Anything looser
   // reads the code between two strings as a quote.
   const body = (close) => String.raw`([^${close}\n]{1,${LINE_MAX}}|${code ? '[\\p{L}\\p{N}]' : '[^\\s' + close + ']'}[^${close}\n]{0,${LINE_MAX}}(?:\n(?![ \t>]*\n)[^${close}\n]{0,${LINE_MAX}}){1,4}${code ? '[\\p{L}\\p{N}.!?]' : '[^\\s' + close + ']'})${close}`;
-  const head = String.raw`(?<=^|[\s(\[>|])[*_]{0,3}(${labels.map(esc).join('|')})[*_]{0,3}${date}[*_]{0,3}\s{0,${GAP_MAX}}:[*_]{0,3}\s{0,${GAP_MAX}}`;
+  const head = String.raw`(?<=^|[\s(\[>|])[*_]{0,3}(${labels.map(esc).join('|')})[*_]{0,3}${date}[*_]{0,3}\s*:[*_]{0,3}\s*`;
   const re = new RegExp(String.raw`${head}(?:"${body('"')}|“${body('”')})`, 'giu');
   // A quotation left open across more than a line's worth of text cannot be checked, so it is not waved through.
   const open = (close) => String.raw`(?:[^${close}\n]{0,${LINE_MAX}}\n){0,4}[^${close}\n]{${LINE_MAX + 1}}`;
   const tooLong = new RegExp(String.raw`${head}(?:"${open('"')}|“${open('”')})`, 'iu');
   const s = String(text ?? '');
-  if (tooLong.test(s)) out.push(TOO_LONG);
+  const isKey = (m) => code && /^[a-z]+$/.test(m[1]) && /(?:^|[\n{,])[ \t]*$/.test(s.slice(Math.max(0, m.index - 200), m.index));
+  for (const m of s.matchAll(new RegExp(tooLong.source, 'giu'))) if (!isKey(m)) { out.push(TOO_LONG); break; }
   for (const m of s.matchAll(re)) {
-    const isKey = code && /^[a-z]+$/.test(m[1]) && /(?:^|[\n{,])[ \t]*$/.test(s.slice(Math.max(0, m.index - 200), m.index));
-    if (!isKey) out.push(m[2] ?? m[3]);
+    if (!isKey(m)) out.push(m[2] ?? m[3]);
   }
   return out;
 }

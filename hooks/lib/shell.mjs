@@ -85,7 +85,9 @@ export function parseShell(source) {
     if (src.startsWith('$((', i)) {
       // A sum only when the bracket that closes the second ( is followed by the one that closes the
       // first. Otherwise it is $( holding a ( ) group, read below like any other.
-      const k = closerOf(i + 2) + 1;
+      const c = closerOf(i + 2);
+      // A bracket inside quotes is counted by closerOf too, so the sum never runs past the first )).
+      const k = (c >= 0 && src[c + 1] === ')' ? Math.min(c, src.indexOf('))', i + 3)) : -1) + 1;
       if (k > 0 && k < end && src[k] === ')') {
         // The shell runs the $( ) and backticks inside a sum before it adds anything up.
         w.live = true;
@@ -128,8 +130,7 @@ export function parseShell(source) {
     for (const d of docs.splice(0)) {
       const start = i;
       // Inside backticks the body cannot pass the closing one: the shell warns, and runs what follows it.
-      const tick = close === '`' ? src.indexOf('`', i) : -1;
-      const last = tick >= 0 && tick < end ? tick : end;
+      const last = end;
       let stop = last;
       let after = last;
       let closed = false;
@@ -221,7 +222,7 @@ export function parseShell(source) {
           i += 1;
         } else if (src[i + 1] === '"') { word(); i += 1; doubleQuoted(w); } else dollar(word());
       } else if (c === '`') substitution(word(), 1, '`');
-      else if (c === '#' && !w) { let k = src.indexOf('\n', i); if (k < 0 || k > end) k = end; const tick = close === '`' ? src.indexOf('`', i) : -1; i = tick >= 0 && tick < k ? tick : k; } else if (c === '\n') { endCommand(false); i += 1; if (docs.length) hereBodies(docs, close); } else if (c === ' ' || c === '\t' || c === '\r') { endWord(); i += 1; } else if ((c === '<' || c === '>') && src[i + 1] === '(') substitution(word(), 2, ')');
+      else if (c === '#' && !w) { let k = src.indexOf('\n', i); if (k < 0 || k > end) k = end; i = k; } else if (c === '\n') { endCommand(false); i += 1; if (docs.length) hereBodies(docs, close); } else if (c === ' ' || c === '\t' || c === '\r') { endWord(); i += 1; } else if ((c === '<' || c === '>') && src[i + 1] === '(') substitution(word(), 2, ')');
       else if (c === '<' || c === '>' || (c === '&' && src[i + 1] === '>')) {
         let fd = null;
         if (w && !w.quoted && /^\d+$/.test(w.text)) { fd = w.text; w = null; } else endWord();

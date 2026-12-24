@@ -230,10 +230,11 @@ export function verdict(input, transcriptText, cfg) {
     shown = String(input?.tool_input?.command ?? '');
     what = shellVerdict(shown);
   } else if (/(?:execute_sql|apply_migration)$/.test(tool)) {
-    // Both names a tool may carry its SQL under are read; a query that is not text holds none to read.
-    const queries = [input?.tool_input?.query, input?.tool_input?.sql].filter((q) => typeof q === 'string');
+    // Both names a tool may carry its SQL under are read. One that is not text cannot be read, so it is refused.
+    const given = [input?.tool_input?.query, input?.tool_input?.sql].filter((q) => q !== undefined && q !== null);
+    const queries = given.filter((q) => typeof q === 'string');
     shown = queries.join('\n');
-    what = queries.map(sqlVerdict).find(Boolean) ?? null;
+    what = queries.map(sqlVerdict).find(Boolean) ?? (given.length > queries.length ? 'SQL that is not given as text, so it cannot be read, and' : null);
     if (!what && /apply_migration$/.test(tool)) what = 'a schema change applied to a live database';
   }
   if (!what) return null;

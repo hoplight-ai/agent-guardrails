@@ -58,7 +58,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readInput, readText, typedPhrase, config, deny, log, runGuard, projectDir } from './lib/io.mjs';
+import { readInput, readText, typedPhrase, config, deny, log, runGuard, projectDir, helperTranscriptPath } from './lib/io.mjs';
 import { relToProject, matchesAny, holdsAny, pathWords, globRe } from './lib/paths.mjs';
 import { gitRe, stripMessages, parseShell, commandsIn, programAt, gitVerbAt } from './lib/shell.mjs';
 
@@ -407,8 +407,9 @@ runGuard(import.meta.url, () => {
   // The session's own record is where every guard reads what the person typed: a line an agent adds to
   // it reads as typed. So it is protected for this call, under both of the names a path in it can take.
   const project = projectDir(input);
-  const record = [input.transcript_path, input.agent_transcript_path].filter((f) => typeof f === 'string' && f)
-    .flatMap((f) => { const abs = path.resolve(f); return [abs, relToProject(abs, project)]; });
+  const real = (f) => { try { return fs.realpathSync(f); } catch { return f; } };
+  const record = [input.transcript_path, input.agent_transcript_path, input.agent_id ? helperTranscriptPath(input) : null].filter((f) => typeof f === 'string' && f)
+    .flatMap((f) => [f, real(f)]).flatMap((f) => { const abs = path.resolve(f); return [abs, relToProject(abs, project)]; });
   const hit = target(input, project, [...cfg.protectedPaths, ...record]);
   if (!hit) return;
   const phrase = process.env.GUARDRAILS_RULEBOOK_PHRASE || cfg.rulebookPhrase;

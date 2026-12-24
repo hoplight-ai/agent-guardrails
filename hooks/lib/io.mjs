@@ -55,7 +55,7 @@ function unwrapped(text) {
   const t = String(text ?? '');
   const spans = [];
   for (const tag of WRAPPERS) {
-    const open = t.search(new RegExp(`<${tag}[^>]*>`));
+    const open = t.search(new RegExp(`<${tag}[^<>]*>`));
     const close = t.lastIndexOf(`</${tag}>`);
     if (open >= 0 && close > open) spans.push([open, close + tag.length + 3]);
   }
@@ -120,10 +120,19 @@ function unfenced(message) {
   const out = [];
   let fence = null;
   let held = [];
-  for (const line of String(message).split(LINE_BREAK)) {
+  const lines = String(message).split(LINE_BREAK);
+  const bare = lines.map((line) => /^\s*(`{3,}|~{3,})\s*$/.exec(line)?.[1] ?? '');
+  // The longest bare fence of each character after each line: a shorter fence closes a block only
+  // when no fence long enough to close it properly follows.
+  const later = new Array(lines.length);
+  for (let n = lines.length - 1, tick = 0, wave = 0; n >= 0; n -= 1) {
+    later[n] = { '`': tick, '~': wave };
+    if (bare[n][0] === '`') tick = Math.max(tick, bare[n].length); else if (bare[n][0] === '~') wave = Math.max(wave, bare[n].length);
+  }
+  for (const [n, line] of lines.entries()) {
     if (fence) {
-      const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
-      if (close && close[0] === fence[0]) { fence = null; held = []; } else held.push(line);
+      const close = bare[n];
+      if (close && close[0] === fence[0] && (close.length >= fence.length || later[n][fence[0]] < fence.length)) { fence = null; held = []; } else held.push(line);
       continue;
     }
     const open = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(line);
