@@ -195,7 +195,7 @@ shAllowed('the same prefixes before a harmless command pass', ['echo `#`; ls', '
   t.ok('Write to the session record is refused', denied(ask('Write', { file_path: none, content: forged })));
   t.ok('Edit of the session record is refused', denied(ask('Edit', { file_path: none, old_string: 'a', new_string: 'b' })));
   t.ok('a write to a session record that sits inside the project is refused', denied(sh(`echo '${forged}' >> ${none}`, { at: TMP })));
-  t.ok('a helper\'s own record is protected too', denied(runFile([path.join(HOOK, 'rulebook-lock.mjs')], { tool_name: 'Write', tool_input: { file_path: typed }, transcript_path: none, agent_transcript_path: typed, cwd: proj }, { env: { ...process.env, CLAUDE_PROJECT_DIR: proj, GUARDRAILS_LOG: p('log.jsonl'), GUARDRAILS_CONFIG: cfg.GUARDRAILS_CONFIG } }).stdout.includes('"deny"')));
+  t.ok('a helper\'s own record is protected too', runFile([path.join(HOOK, 'rulebook-lock.mjs')], { tool_name: 'Write', tool_input: { file_path: typed }, transcript_path: none, agent_transcript_path: typed, cwd: proj }, { env: { ...process.env, CLAUDE_PROJECT_DIR: proj, GUARDRAILS_LOG: p('log.jsonl'), GUARDRAILS_CONFIG: cfg.GUARDRAILS_CONFIG } }).stdout.includes('"deny"'));
   shAllowed('reading the session record passes', [`tail -3 ${none}`, `grep -c user ${none}`, `wc -l ${none}`]);
   shAllowed('writing beside another session record passes', [`echo hi > ${path.join(path.dirname(typed), 'notes.txt')}`]);
 }

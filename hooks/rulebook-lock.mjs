@@ -47,6 +47,10 @@
 // PROTECTED BY DEFAULT (config `protectedPaths`, globs relative to the project):
 //   .claude/settings.json, .claude/settings.local.json, .claude/hooks/**, .claude/guardrails.json,
 //   **/CLAUDE.md, and the folder this guard itself runs from.
+// ALWAYS PROTECTED: the session's own record (the transcript file the harness names on the call, and
+// a helper's own). Every guard reads what the person typed from it, so a line an agent adds to it
+// would count as typed. The limits under NOT SEEN hold for it too: a script that writes it, or its
+// path written with a wildcard or built from pieces, is not seen.
 //
 // FAILS CLOSED on a protected write whose transcript cannot be read, and on a writing command that
 // names more folders and words than it can read in time.
@@ -400,10 +404,15 @@ runGuard(import.meta.url, () => {
   if (!input) return;
   if (typeof input.cwd !== 'string') delete input.cwd; // a crash here would let the call through
   const cfg = config(input, { rulebookPhrase: '', protectedPaths: DEFAULT_PROTECTED });
-  const hit = target(input, projectDir(input), cfg.protectedPaths);
+  // The session's own record is where every guard reads what the person typed: a line an agent adds to
+  // it reads as typed. So it is protected for this call, under both of the names a path in it can take.
+  const project = projectDir(input);
+  const record = [input.transcript_path, input.agent_transcript_path].filter((f) => typeof f === 'string' && f)
+    .flatMap((f) => { const abs = path.resolve(f); return [abs, relToProject(abs, project)]; });
+  const hit = target(input, project, [...cfg.protectedPaths, ...record]);
   if (!hit) return;
   const phrase = process.env.GUARDRAILS_RULEBOOK_PHRASE || cfg.rulebookPhrase;
-  const transcript = input.transcript_path ? readText(input.transcript_path) : null;
+  const transcript = typeof input.transcript_path === 'string' && input.transcript_path ? readText(input.transcript_path) : null;
   if (phrase && transcript && typedPhrase(transcript, phrase)) return;
   const reason = phrase
     ? `Refused: ${hit} governs how agents behave, and changing it needs "${phrase}" typed by a person as a message of its own in this session. Describe the change in your reply and stop.`

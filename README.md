@@ -135,6 +135,8 @@ person sends their next message.
   example one that runs a command in the background and reports its lines, is not read.
 - **A prompt sent by a program looks typed.** A message another process types into a session, or a
   phrase alone on a line of plain text the person pastes, cannot be told from the person's own words.
+  The rulebook lock refuses an agent's own write to the session's record, where those words are
+  read from, but only a write it can see: a script that edits that file passes.
 - **It cannot read the model's intent or un-send a message.** End-of-turn checks see a reply after
   the person has. That is why the two about wording hold a note for next time instead of sending
   the turn back.
