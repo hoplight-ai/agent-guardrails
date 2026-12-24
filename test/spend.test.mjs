@@ -149,4 +149,38 @@ quick('a 100 KB command', 'node ok.mjs draft; npm run nothing\n'.repeat(2800));
 // A text of 130,000 commands must be judged like a short one: a guard that breaks on it lets the call through.
 t.ok('a very long text handed to eval is still judged', denied(run('spend', bash(`eval "${':;'.repeat(130000)}node scripts/draft.mjs"`))));
 t.ok('a very long text handed to bash -c is still judged', denied(run('spend', bash(`bash -c '${':;'.repeat(130000)}node scripts/draft.mjs'`))));
+
+// ── Found in the second review ──────────────────────────────────────────────────────────────────
+// Code typed inline is read behind a runner too, as a script file already is.
+const INLINE_PY = "import requests; requests.post('https://api.openai.com/v1/responses')";
+const INLINE_JS = "await fetch('https://api.openai.com/v1/responses', { method: 'POST' })";
+for (const c of [
+  `uv run python -c "${INLINE_PY}"`,
+  `poetry run python -c "${INLINE_PY}"`,
+  `npx tsx -e "${INLINE_JS}"`,
+  `dotenv -- node -e "${INLINE_JS}"`,
+  `uv run python - <<'PY'\nimport requests\nrequests.post('https://api.openai.com/v1/responses')\nPY`,
+  // `-` names standard input as the script, whatever follows it.
+  `python3 - data.json <<'PY'\nimport requests\nrequests.post('https://api.openai.com/v1/responses')\nPY`,
+  `node --eval="${INLINE_JS}"`,
+  // The Gemini client, refused in a file, is refused typed inline as well.
+  `python3 - <<'PY'\nfrom google import genai\ngenai.Client().models.generate_content(model='m', contents='hi')\nPY`,
+  `python3 -c "import google.generativeai as genai; genai.GenerativeModel('m').generate_content('hi')"`,
+]) t.ok(`a paid call typed inline is refused: ${c.slice(0, 60)}`, denied(run('spend', bash(c))));
+for (const c of [
+  'uv run python --version',
+  'uv run pytest -q',
+  'npx tsx -e "console.log(1)"',
+  'which node python3',
+  `python3 - data.json <<'PY'\nimport json, sys\nprint(len(json.load(open(sys.argv[1]))))\nPY`,
+  'python3 -c "from google import genai; print(genai.__version__)"',
+]) t.ok(`inline code that calls nothing paid passes: ${c.slice(0, 60)}`, passed(run('spend', bash(c))));
+
+// A commit or pull-request message that mentions curl and a paid host calls nothing.
+for (const c of ['git commit -m "document curl to api.openai.com" && git push', 'gh pr create --title docs --body "Adds a curl example against api.openai.com"', 'git tag -a v1 -m "curl api.openai.com example" && git push --tags']) {
+  t.ok(`a message that mentions curl passes: ${c.slice(0, 60)}`, passed(run('spend', bash(c))));
+}
+for (const c of ['git commit -m "$(curl https://api.openai.com/v1/x)"', 'git commit -m "docs" && curl https://api.openai.com/v1/x', 'gh pr create --title t --body "$(curl https://api.openai.com/v1/x)"']) {
+  t.ok(`a curl the shell runs is still refused: ${c.slice(0, 60)}`, denied(run('spend', bash(c))));
+}
 t.done();
