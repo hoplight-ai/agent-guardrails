@@ -227,4 +227,12 @@ for (const c of [
   "git commit -F - -F - -F - <<'EOF'\nfix: tidy the build step\nEOF\ngit branch -D old; echo done with the tidy up of every stale folder",
 ]) t.ok(`a message option given twice does not hide the next command: ${c.slice(0, 60)}`, denied(run('irreversible', bash(c, none), cfg)));
 t.ok('a message option given twice with nothing dangerous after it passes', passed(run('irreversible', bash("git commit -F - -F - <<'EOF'\nexplain why git push --force was wrong\nEOF\ngit status", none), cfg)));
+
+// A text of 130,000 commands or words must be judged like a short one: a guard that breaks on it lets the call through.
+{
+  const many = ':;'.repeat(130000);
+  for (const [what, c] of [['eval', `eval "${many}git push --force origin main"`], ['a here-document', `bash <<'EOF'\n${many}git push --force origin main\nEOF`], ['bash -c', `bash -c '${many}git push --force origin main'`]]) {
+    t.ok(`a very long text handed to ${what} is still judged`, denied(run('irreversible', bash(c, none), cfg)));
+  }
+}
 t.done();

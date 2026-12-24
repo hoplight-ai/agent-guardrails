@@ -124,4 +124,8 @@ for (const outsideAllow of ['/Users/sample/Library/Logs/mytool', null, [null, 5,
   t.ok(`outsideAllow ${JSON.stringify(outsideAllow)} leaves the guard on`, denied(run('outside-folder', call('Read', { file_path: '/Users/sample/Desktop/x' }), { ...env, ...withConfig({ outsideAllow }) })));
 }
 t.ok('one string works as a list of one', passed(run('outside-folder', call('Read', { file_path: '/Users/sample/Library/Logs/mytool/run.log' }), { ...env, ...withConfig({ outsideAllow: '/Users/sample/Library/Logs/mytool/' }) })));
+
+// A command of 130,000 words must be judged like a short one: a guard that breaks on it lets the call through.
+t.ok('a very long command is still judged', denied(run('outside-folder', call('Bash', { command: `echo ${'a '.repeat(130000)}; ls ~/Desktop` }), env)));
+t.ok('a very long text handed to eval is still judged', denied(run('outside-folder', call('Bash', { command: `eval "${':;'.repeat(130000)}ls ~/Desktop"` }), env)));
 t.done();

@@ -147,4 +147,8 @@ for (const c of ['git --attr-source HEAD checkout HEAD~1 -- CLAUDE.md', 'git --s
 t.ok('the same option before a reading verb passes', passed(sh('git --attr-source HEAD log -- CLAUDE.md')));
 
 t.ok('a message option given twice does not hide the next command', denied(sh("git commit -F - -F - <<'EOF'\nfix: tidy the build step and remove the stale cache folder\nEOF\ncp /tmp/s .claude/settings.json")));
+
+// A command of 130,000 words must be judged like a short one: a guard that breaks on it lets the call through.
+t.ok('a very long command is still judged', denied(sh(`echo ${'a '.repeat(130000)}; cp /tmp/s .claude/settings.json`)));
+t.ok('a very long text handed to eval is still judged', denied(sh(`eval "${':;'.repeat(130000)}cp /tmp/s .claude/settings.json"`)));
 t.done();

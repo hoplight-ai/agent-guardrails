@@ -145,4 +145,8 @@ t.ok('a $ typed under other words approves, also after a compaction', passed(sai
 const quick = (name, command) => { const s = Date.now(); inApp(command); t.ok(`${name} is judged in under a second`, Date.now() - s < 1000, `${Date.now() - s} ms`); };
 quick('a file of 100,000 blank lines', 'python3 blank.py');
 quick('a 100 KB command', 'node ok.mjs draft; npm run nothing\n'.repeat(2800));
+
+// A text of 130,000 commands must be judged like a short one: a guard that breaks on it lets the call through.
+t.ok('a very long text handed to eval is still judged', denied(run('spend', bash(`eval "${':;'.repeat(130000)}node scripts/draft.mjs"`))));
+t.ok('a very long text handed to bash -c is still judged', denied(run('spend', bash(`bash -c '${':;'.repeat(130000)}node scripts/draft.mjs'`))));
 t.done();
