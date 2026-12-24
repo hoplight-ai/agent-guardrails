@@ -145,4 +145,6 @@ t.ok('a 100 KB document is written quickly', quick(`cat > notes.md <<EOF\n${'Run
 // git takes the word after --attr-source and --shallow-file as that option's value, so the verb is the word after it.
 for (const c of ['git --attr-source HEAD checkout HEAD~1 -- CLAUDE.md', 'git --shallow-file x restore --source HEAD~1 .claude/settings.json', 'git --attr-source HEAD stash push CLAUDE.md']) t.ok(`a git option that takes the next word does not hide the verb: ${c}`, denied(sh(c)));
 t.ok('the same option before a reading verb passes', passed(sh('git --attr-source HEAD log -- CLAUDE.md')));
+
+t.ok('a message option given twice does not hide the next command', denied(sh("git commit -F - -F - <<'EOF'\nfix: tidy the build step and remove the stale cache folder\nEOF\ncp /tmp/s .claude/settings.json")));
 t.done();

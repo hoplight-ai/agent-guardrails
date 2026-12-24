@@ -218,4 +218,13 @@ for (const c of ['git --attr-source HEAD log', 'git --attr-source HEAD push orig
 // $'…' holds what its escapes spell: \x2d\x2dforce is --force.
 for (const c of ["git push $'\\x2d\\x2dforce' origin main", "git reset $'\\x2d\\x2dhard' HEAD~1", "rm $'\\x2drf' src", "git push $'\\055f' origin main"]) t.ok(`a flag written as an escape is refused: ${c}`, denied(run('irreversible', bash(c, none), cfg)));
 for (const c of ["echo $'a\\tb'", "git commit -m $'fix: tidy\\n\\nwhy it was wrong'", "grep $'\\t' a.txt"]) t.ok(`an escape that spells no flag passes: ${c}`, passed(run('irreversible', bash(c, none), cfg)));
+
+// A message option given twice names one here-document; removing it twice ate the command on the next line.
+for (const c of [
+  "git commit -F - -F - <<'EOF'\nfix: tidy the build step and remove the stale cache folder\nEOF\ngit push --force origin main",
+  "git commit -F - --file - <<'EOF'\nfix: tidy the build step and remove the stale cache folder\nEOF\nrm -rf src",
+  "gh pr create --title t --body-file - --body-file - <<'EOF'\nTidies the build step and removes the stale cache folder.\nEOF\ngit reset --hard HEAD~3",
+  "git commit -F - -F - -F - <<'EOF'\nfix: tidy the build step\nEOF\ngit branch -D old; echo done with the tidy up of every stale folder",
+]) t.ok(`a message option given twice does not hide the next command: ${c.slice(0, 60)}`, denied(run('irreversible', bash(c, none), cfg)));
+t.ok('a message option given twice with nothing dangerous after it passes', passed(run('irreversible', bash("git commit -F - -F - <<'EOF'\nexplain why git push --force was wrong\nEOF\ngit status", none), cfg)));
 t.done();
