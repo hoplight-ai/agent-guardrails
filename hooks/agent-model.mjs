@@ -8,6 +8,7 @@
 //   - A call that names no model passes only when the agent's own definition file pins one that is
 //     not costly. `inherit`, or no definition at all, is refused: a helper that inherits a costly
 //     parent's model is the case this exists for. A definition that replaces a built-in helper counts.
+//     `inherit` named on the call itself is refused the same way, until the phrase is typed.
 //   - Agent types listed in config `allowUnnamed` skip that second check: they may start with no
 //     model named, and their definition is not read.
 //   - `costlyModels` entries are read as patterns. An entry that is not a valid one is matched as
@@ -62,12 +63,16 @@ export function verdict(input, transcriptText, cfg, roots) {
   const type = String(ti.subagent_type ?? 'general-purpose');
   const phrase = cfg.modelPhrase;
   const unlocked = () => Boolean(phrase && transcriptText && typedPhrase(transcriptText, phrase));
-  if (ti.model) {
-    if (!costly(ti.model, cfg.costlyModels)) return null;
+  // A model that is blank or not text names none. `inherit` on the call is the parent's model, whatever the definition pins.
+  const named = typeof ti.model === 'string' ? ti.model.trim() : '';
+  const inherits = named.toLowerCase() === 'inherit';
+  if (named && !inherits) {
+    if (!costly(named, cfg.costlyModels)) return null;
     if (unlocked()) return null;
-    return `Refused: "${ti.model}" is a costly model for a helper. Start it on a cheaper model, or say in your reply why this one needs it; ${phrase ? `a person approves by typing "${phrase}" as a message of its own.` : 'no model phrase is configured, so only a person can change this.'}`;
+    return `Refused: "${named}" is a costly model for a helper. Start it on a cheaper model, or say in your reply why this one needs it; ${phrase ? `a person approves by typing "${phrase}" as a message of its own.` : 'no model phrase is configured, so only a person can change this.'}`;
   }
   if (cfg.allowUnnamed?.includes(type)) return null;
+  if (inherits) return unlocked() ? null : `Refused: the "${type}" helper is told to inherit this session's model. Name a model on the call (for example a mid-tier one).`;
   const pinned = pinnedModel(type, roots);
   if (pinned && pinned !== 'inherit' && !costly(pinned, cfg.costlyModels)) return null;
   if (pinned && costly(pinned, cfg.costlyModels) && unlocked()) return null;

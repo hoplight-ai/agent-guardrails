@@ -41,6 +41,8 @@ const BUILD_OUTPUT = /^(?:\.\/)?(?:[\w.*-]+\/)*(?:node_modules|dist|build|out|co
 const INSIDE_BUILD_OUTPUT = /^(?:\.\/)?(?:(?:[\w.*-]+\/)*(?:node_modules|dist|coverage|\.next|\.turbo|\.cache|\.parcel-cache|__pycache__)|build|out|target)(?:\/(?!\.[.*])[\w.*@+-]+)+\/?$/;
 
 const g = (rest) => gitRe(rest);
+// A long option, or a shortening of it down to `min` letters: git and rm take any that names one option (`--har`).
+const long = (name, min = 1) => String.raw`\s--${name.slice(0, min)}${[...name.slice(min)].reduceRight((rest, ch) => `(?:${ch}${rest})?`, '')}(?![\w-])`;
 
 // Options of a command-line tool between its words, each with a value when it takes one.
 const NOUN = 'env|domains?|dns|certs?|alias(?:es)?|secrets?|teams|blob|git|integrations?|cache|routes?|deploy';
@@ -50,18 +52,18 @@ const VERCEL = String.raw`vercel(?:@[^\s;&|]+)?`;
 const cli = (...words) => new RegExp(String.raw`\b${words.join(String.raw`${OPTS}\s+`)}\b`);
 
 const SHELL_RULES = [
-  ['a forced push', g(String.raw`push\b[^\n;&|]*(?:\s--force(?:-with-lease|-if-includes)?\b|\s--mirror\b|${short('f')}|\s\+\S)`)],
-  ['a remote branch delete', g(String.raw`push\b[^\n;&|]*(?:\s--delete\b|${short('d')}|\s:\S)`)],
-  ['a hard reset', g(String.raw`reset\b[^\n;&|]*\s--hard\b`)],
-  ['a branch delete', g(String.raw`branch\b[^\n;&|]*(?:${short('[dD]')}|\s--delete\b)`)],
-  ['removing untracked files', g(String.raw`clean\b(?![^\n;&|]*(?:\s--dry-run\b|${short('n')}))[^\n;&|]*(?:${short('f')}|\s--force\b)`)],
-  ['discarding uncommitted changes', g(String.raw`(?:checkout|switch)\b[^\n;&|]*(?:\s--\s|\s\.${END}|\s\.{1,2}/|\s:/|${short('f')}|\s--force\b|\s--discard-changes\b)`)],
+  ['a forced push', g(String.raw`push\b[^\n;&|]*(?:\s--force(?:-with-lease|-if-includes)?\b|${long('mirror')}|${short('f')}|\s\+\S)`)],
+  ['a remote branch delete', g(String.raw`push\b[^\n;&|]*(?:${long('delete', 2)}|${short('d')}|\s:\S)`)],
+  ['a hard reset', g(String.raw`reset\b[^\n;&|]*${long('hard')}`)],
+  ['a branch delete', g(String.raw`branch\b[^\n;&|]*(?:${short('[dD]')}|${long('delete')})`)],
+  ['removing untracked files', g(String.raw`clean\b(?![^\n;&|]*(?:\s--dry-run\b|${short('n')}))[^\n;&|]*(?:${short('f')}|${long('force')})`)],
+  ['discarding uncommitted changes', g(String.raw`(?:checkout|switch)\b[^\n;&|]*(?:\s--\s|\s\.${END}|\s\.{1,2}/|\s:/|${short('f')}|${long('force')}|\s--force-|${long('discard-changes', 2)})`)],
   // restore throws away working-tree edits unless it only unstages (--staged without --worktree).
-  ['discarding uncommitted changes', g(String.raw`restore\b(?:(?![^\n;&|]*\s(?:--staged|-S)\b)|(?=[^\n;&|]*\s(?:--worktree|-W)\b))`)],
+  ['discarding uncommitted changes', g(String.raw`restore\b(?:(?![^\n;&|]*\s(?:--staged|-S)\b)|(?=[^\n;&|]*(?:${long('worktree')}|\s-W\b)))`)],
   ['a history rewrite', g(String.raw`(?:filter-branch|filter-repo)\b`)],
   ['a history rewrite', g(String.raw`(?:reflog\s+expire|update-ref\s+-d)\b`)],
   ['dropping stashed work', g(String.raw`stash\s+(?:drop|clear)\b`)],
-  ['a forced worktree removal', g(String.raw`worktree\s+remove\b[^\n;&|]*(?:\s--force\b|${short('f')})`)],
+  ['a forced worktree removal', g(String.raw`worktree\s+remove\b[^\n;&|]*(?:${long('force')}|${short('f')})`)],
   ['deleting a repository or release', cli('gh', '(?:repo|release)', 'delete')],
   ['resetting or deleting a hosted database', cli(SUPABASE, 'db', 'reset')],
   ['resetting or deleting a hosted database', cli(SUPABASE, '(?:projects|branches)', 'delete')],
@@ -70,7 +72,7 @@ const SHELL_RULES = [
 ];
 
 // `git checkout HEAD file` puts the file back as it was. Judged on split words only, where a redirect is not a word.
-const CHECKOUT_FROM = g(String.raw`checkout(?:\s+-(?![bB]\b)\S+)*\s+(?:HEAD|@)(?:[~^@]\S*)?\s+[^\s-]`);
+const CHECKOUT_FROM = g(String.raw`checkout(?:\s+-(?![bB]\b)\S+)*\s+(?:HEAD|@)(?:[~^@]\S*)?(?:\s+-(?![bB]\b)\S+)*\s+[^\s-]`);
 
 const SQL_RULES = [
   ['dropping a database object', /\bdrop\s+(?:(?:temporary|temp|unique|foreign|materialized)\s+)?(?:table|schema|database|view|function|index|type|column|policy|trigger|role|user|sequence|extension|procedure|routine|domain|publication|subscription|aggregate|server|tablespace|owned)\b/i],
@@ -126,7 +128,9 @@ function statements(sql, backslash) {
       // $$ text $$: the body of a DO block or a function is SQL that runs; anywhere else it is a value.
       if (/^\s*(?:do|create)\b/i.test(now.bare)) now.body = true;
       const mark = tag.length + 2;
-      now.text += statements(piece.slice(mark, -mark), backslash).map((x) => x.text).join(';');
+      const inner = statements(piece.slice(mark, -mark), backslash);
+      now.text += inner.map((x) => x.text).join(';');
+      if (now.body) now.inner = [...(now.inner ?? []), ...inner.map((x) => x.bare)];
       now.bare += "''";
     } else if (piece.startsWith('--') || piece.startsWith('/*')) { now.text += ' '; now.bare += ' '; } else {
       now.text += piece;
@@ -146,8 +150,8 @@ export function sqlVerdict(query) {
   const sql = String(query);
   // Some databases read \' as a quote inside a string and some do not: refuse on either reading.
   for (const backslash of sql.includes("\\'") ? [false, true] : [false]) {
-    for (const { text, bare, body } of statements(sql, backslash)) {
-      const what = judge(text) ?? everyRow(bare);
+    for (const { text, bare, body, inner = [] } of statements(sql, backslash)) {
+      const what = judge(text) ?? everyRow(bare) ?? inner.map(everyRow).find(Boolean);
       if (what) return what;
       // SQL held in a string can still be run (`EXECUTE '…'`), so with none outside, the string is judged.
       if (!ROW_CHANGES.some(([, re]) => bare.search(re) >= 0)) for (const s of (body ? text : searched(text)).split(';')) { const w = everyRowLoose(s); if (w) return w; }
@@ -183,7 +187,7 @@ export { stripMessages };
 
 /** Whether `rm` with these arguments deletes a folder that is not build output. */
 function deletesWork(args) {
-  if (!args.some((f) => /^-[a-zA-Z]*[rR]/.test(f) || f === '--recursive')) return false;
+  if (!args.some((f) => /^-[a-zA-Z]*[rR]/.test(f) || (f.length > 2 && '--recursive'.startsWith(f)))) return false;
   const targets = args.filter((a) => !a.startsWith('-'));
   return !targets.length || targets.some((t) => !BUILD_OUTPUT.test(t) && !INSIDE_BUILD_OUTPUT.test(t));
 }
@@ -204,8 +208,11 @@ function recursiveDelete(cmd) {
 }
 
 export function shellVerdict(command) {
-  const cmd = joinLines(stripMessages(command));
-  const commands = commandsIn(cmd);
+  const text = stripMessages(command);
+  const cmd = joinLines(text);
+  // Split from the text as written: the parser joins lines itself, and knows that a backslash ending
+  // a comment or a line of a quoted here-document joins nothing.
+  const commands = commandsIn(text);
   // The text is judged as written, then again as the words the shell would split it into, one command
   // at a time: `git push "+main"`, `\rm -rf src`.
   const split = commands.map((c) => [c.name, ...c.args.map((a) => a.replace(/[\s;&|]+/g, '_') || "''")].join(' '));
@@ -223,8 +230,11 @@ export function verdict(input, transcriptText, cfg) {
     shown = String(input?.tool_input?.command ?? '');
     what = shellVerdict(shown);
   } else if (/(?:execute_sql|apply_migration)$/.test(tool)) {
-    shown = String(input?.tool_input?.query ?? input?.tool_input?.sql ?? '');
-    what = sqlVerdict(shown);
+    // Both names a tool may carry its SQL under are read. One that is not text cannot be read, so it is refused.
+    const given = [input?.tool_input?.query, input?.tool_input?.sql].filter((q) => q !== undefined && q !== null);
+    const queries = given.filter((q) => typeof q === 'string');
+    shown = queries.join('\n');
+    what = queries.map(sqlVerdict).find(Boolean) ?? (given.length > queries.length ? 'SQL that is not given as text, so it cannot be read, and' : null);
     if (!what && /apply_migration$/.test(tool)) what = 'a schema change applied to a live database';
   }
   if (!what) return null;

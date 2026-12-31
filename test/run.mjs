@@ -19,8 +19,9 @@ for (const f of tests) {
   const out = `${r.stdout}${r.stderr}`;
   const m = /(\d+) passed, (\d+) failed/.exec(out);
   if (m) { pass += Number(m[1]); fail += Number(m[2]); }
-  if (r.status !== 0) { red += 1; process.stdout.write(out); } else process.stdout.write(out.split('\n').filter((l) => /passed, \d+ failed/.test(l)).join('\n') + '\n');
-  if (r.status !== 0 && !m) fail += 1;
+  // A file that prints no count never reached the end of its suite, whatever it exited with.
+  if (r.status !== 0 || !m) { red += 1; process.stdout.write(out); } else process.stdout.write(out.split('\n').filter((l) => /passed, \d+ failed/.test(l)).join('\n') + '\n');
+  if (!m) { fail += 1; console.log(`NO COUNT FROM ${f}: it printed no "N passed, M failed" line`); }
 }
 
 const untested = guards.filter((g) => !tests.includes(`${g}.test.mjs`));

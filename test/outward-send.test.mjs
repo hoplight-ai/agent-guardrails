@@ -64,4 +64,17 @@ const PROMPT = [
 for (const [what, input, want] of PROMPT) { const got = lines(input); t.ok(`prompt shows ${what}`, JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got)); }
 const many = Array.from({ length: 30 }, (_, i) => `person${i}@example.com`);
 t.ok('prompt counts a list too long to show', /^To: person0@example\.com, .* \.\.\. \(30 in all\)$/.test(lines({ to: many })[0]));
+
+// Arguments nested thousands deep must not break the summary: the send is held whatever the prompt can show.
+{
+  let deep = 'x';
+  for (let i = 0; i < 2500; i += 1) deep = [deep];
+  for (const key of ['bcc', 'to', 'body']) {
+    const held = run('outward-send', call('mcp__mail__send_message', { to: 'a@example.com', subject: 'hi', body: 'hello', [key]: deep }));
+    t.ok(`a send with ${key} nested 2,500 deep is still held`, asked(held));
+  }
+  let wide = { email: 'x@example.com' };
+  for (let i = 0; i < 2500; i += 1) wide = { name: wide };
+  t.ok('a send with a recipient object nested 2,500 deep is still held', asked(run('outward-send', call('mcp__mail__send_message', { to: wide, subject: 'hi' }))));
+}
 t.done();

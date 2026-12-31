@@ -7,7 +7,8 @@
 // `READ-ONLY:`) or its agent type is listed in config `readOnlyAgents`. For such a helper:
 //   - Write, Edit, MultiEdit and NotebookEdit are refused;
 //   - a shell command passes only when every simple command in it is on the reading list, with no
-//     output redirected to a file and no command substitution;
+//     output redirected to a file, no command substitution, and no word the shell builds as it runs
+//     (a default such as ${X:--delete}, $_, or braces on a command whose options can write);
 //   - a connector tool passes only when the first known verb in its name reads (get, list, search,
 //     read...); a name whose first known verb writes (create, update, delete, send...), a name that
 //     offers a write as well (get_or_create), or one with no known verb at all, is refused;
@@ -54,6 +55,15 @@ export function declared(input, transcriptText, cfg) {
 /** Whether the shell would run a command to build this word. */
 const substitutes = (w) => w.subs.length > 0 || (w.live && /\$\(|`|[<>]\(/.test(w.text));
 
+/**
+ * A word the shell builds as it runs, so the flag it becomes is not the text a reader sees: a default,
+ * a cut or a swap (${X:--delete}), or a word of the command line itself ($_, $BASH_COMMAND).
+ */
+const BUILT = /\$\{(?!(?:[A-Za-z]\w*|_\w+)\})|\$\{?(?:_|BASH_COMMAND|BASH_EXECUTION_STRING|ZSH_EXECUTION_STRING)(?!\w)/;
+const built = (w) => w.live && BUILT.test(w.text);
+/** A word the shell multiplies into several: -{delete,print}, in.txt{,.out}. */
+const braced = (w) => /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(w.bare ?? '');
+
 /** A redirect that writes no file: input, another descriptor (2>&1), or /dev/null. */
 function harmless({ op, target }) {
   if (!target || op === '<>') return false;
@@ -67,8 +77,8 @@ export function shellReads(cmd) {
 
 function allRead(src) {
   return parseShell(src).every((c) => {
-    if ([...c.words, ...c.redirects.map((r) => r.target).filter(Boolean)].some(substitutes)) return false;
-    if (c.heredocs.some((h) => !h.quoted && /\$\(|`/.test(src.slice(h.start, h.end)))) return false;
+    if ([...c.words, ...c.redirects.map((r) => r.target).filter(Boolean)].some((w) => substitutes(w) || built(w))) return false;
+    if (c.heredocs.some((h) => !h.quoted && (/\$\(|`/.test(src.slice(h.start, h.end)) || BUILT.test(src.slice(h.start, h.end))))) return false;
     if (!c.redirects.every(harmless)) return false;
     // A variable set before the command; one whose value holds a space is refused, since it may be a command.
     const at = c.words.findIndex((w) => !/^\w+=\S*$/.test(w.text));
@@ -77,6 +87,8 @@ function allRead(src) {
     if (!READING.has(name)) return false;
     const words = c.words.slice(at + 1);
     const args = words.map((w) => w.text);
+    // Braces matter where an option can write: `ls src/{a,b}` reads, `sort {-o,out.txt}` does not.
+    if ((Object.hasOwn(WRITES, name) || name === 'sed') && words.some(braced)) return false;
     if (name === 'sed') return !sedWrites(words.map((w) => expanded(w, src)));
     return !Object.hasOwn(WRITES, name) || !WRITES[name](args);
   });
@@ -94,6 +106,8 @@ const WRITES = {
   tree: some(/^-[a-zA-Z]*o/),
   date: some(/^(-[uR]*s|--s)/),
   rg: some(/^--pre(=|$)/),
+  // printf -v sets a variable, which a later command can use as a flag.
+  printf: (args) => /^-v/.test(args[0] ?? ''),
   // node runs any code it is handed, so only a version check reads.
   node: (args) => !(args.length === 1 && /^(--version|-v)$/.test(args[0])),
 };

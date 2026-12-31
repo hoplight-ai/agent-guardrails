@@ -44,4 +44,7 @@ for (const [what, command] of [['escaped quotes', `echo "${'\\"'.repeat(50000)}`
   run('wake-background', bg(command));
   t.ok(`100 KB of ${what} is judged in time`, Date.now() - began < 2000);
 }
+
+// The c of a shell's options may stand anywhere in its cluster: -cx runs the text as -xc does.
+for (const c of ['bash -cx "sleep 60; gh pr view 1"', 'bash -ce "sleep 60; gh pr view 1"']) t.ok(`a wait handed to a shell is refused: ${c}`, denied(run('wake-background', bg(c))));
 t.done();

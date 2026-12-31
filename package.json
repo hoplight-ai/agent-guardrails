@@ -9,7 +9,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node test/run.mjs",
+    "test": "node test/run.mjs && node test/harness-proof.mjs",
     "test:red": "node test/red-proof.mjs"
   }
 }

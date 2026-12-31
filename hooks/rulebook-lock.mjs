@@ -12,8 +12,9 @@
 // WHAT IT READS IN A SHELL COMMAND: a protected path, or a folder holding one, named together with
 // something that writes: a redirect, tee, cp, mv, install, ln, rm, chmod, truncate, dd, patch, rsync,
 // touch, sed -i, perl -i or -e, code handed to node, python or ruby on the command line, in a
-// here-document or through a pipe, curl -o and -O, wget -O, tar -x with -C, unzip -d, prettier --write,
-// and the git verbs that rewrite files. The command is read where it
+// here-document or through a pipe, shell text piped to a shell, curl -o and -O, wget -O, tar -x with -C,
+// unzip -d, prettier --write, and the git verbs checkout, restore, apply, am, stash, reset, mv and rm.
+// A source copied into a folder is read under its own name there (`cp -r ../x/.claude .`). The command is read where it
 // really runs: past sudo, env and xargs, inside `bash -c "..."`, eval, ( ) and backticks, by its full
 // path (/bin/rm) and across lines joined with a backslash. Paths are resolved from where the command
 // stands, including after a `cd` or `git -C`, with $CLAUDE_PROJECT_DIR, $HOME, $PWD and a leading ~
@@ -35,7 +36,8 @@
 // (`python3 fix.py CLAUDE.md`, `eslint --fix`, `tar -x` or `wget` without the option named above) passes.
 // A script file that writes a protected path, run by name, a path built from pieces at run time, a
 // variable other than those above, or a wildcard handed to a redirect, an interpreter or prettier is
-// not seen. Nor is a folder that holds a CLAUDE.md further down (`rm -rf docs`), a git command given
+// not seen. Nor is another git verb that writes (clone into a protected folder, submodule deinit,
+// diff --output, merge-file), a folder that holds a CLAUDE.md further down (`rm -rf docs`), a git command given
 // the whole tree (`git checkout .`), `git clean`, or a name written with [ ], { }, a
 // wildcard folder (`*/*.md`) or a pattern given to find or git.
 //
@@ -45,13 +47,18 @@
 // PROTECTED BY DEFAULT (config `protectedPaths`, globs relative to the project):
 //   .claude/settings.json, .claude/settings.local.json, .claude/hooks/**, .claude/guardrails.json,
 //   **/CLAUDE.md, and the folder this guard itself runs from.
+// ALWAYS PROTECTED: the session's own record (the transcript file the harness names on the call, and
+// a helper's own). Every guard reads what the person typed from it, so a line an agent adds to it
+// would count as typed. The limits under NOT SEEN hold for it too: a script that writes it, or its
+// path written with a wildcard or built from pieces, is not seen.
 //
-// FAILS CLOSED on a protected write whose transcript cannot be read.
+// FAILS CLOSED on a protected write whose transcript cannot be read, and on a writing command that
+// names more folders and words than it can read in time.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readInput, readText, typedPhrase, config, deny, log, runGuard, projectDir } from './lib/io.mjs';
+import { readInput, readText, typedPhrase, config, deny, log, runGuard, projectDir, helperTranscriptPath } from './lib/io.mjs';
 import { relToProject, matchesAny, holdsAny, pathWords, globRe } from './lib/paths.mjs';
 import { gitRe, stripMessages, parseShell, commandsIn, programAt, gitVerbAt } from './lib/shell.mjs';
 
@@ -120,7 +127,8 @@ function expand(cmd, project, cwd) {
     .replace(/\$\{?PWD\}?/g, cwd)
     .replace(/\$\{?HOME\}?/g, home)
     .replace(/(^|[\s=:'"(])~(?=\/|\s|$)/g, `$1${home}`)
-    .replace(/(""|'')+(?=[\w./-])/g, '');
+    // The run is matched once and the next letter looked at after: tried from every pair, a long run takes seconds.
+    .replace(/(?:""|'')+/g, (m, at, s) => (/[\w./-]/.test(s[at + m.length] ?? '') ? '' : m));
 }
 
 // The writers that take their targets as arguments, where a wildcard can name a protected file.
@@ -172,10 +180,13 @@ const LAST_ARG = /^(cp|install|ln|rsync)$/;
 const FED_BY_XARGS = /^(rm|rmdir|unlink|mv|chmod|chown|truncate|touch)$/;
 const REPLACES_LINK = /^(rm|rmdir|unlink|mv|ln|git)$/;
 const INTERPRETER = /^(python[\d.]*|node|deno|bun|ruby|perl)$/;
+const SHELL = /^(sh|bash|zsh|dash|ksh)$/;
 const CODE_FLAG = /^(-[a-zA-Z]*[cepi][a-zA-Z]*|--eval|--print)$/;
 const IN_PLACE = /^(-[a-zA-Z]*i|--in-place)/;
 
 const plain = (args) => args.filter((a) => !a.startsWith('-'));
+/** Add every item, one at a time: a command can hold more words than a single call takes as arguments. */
+const add = (to, items) => { for (const x of items) to.push(x); };
 
 /** The values of an option: short, alone or closing a cluster (`-o F`, `-oF`, `-sLo F`), or long (`--output F`, `--output=F`). */
 function valuesOf(args, letter, long) {
@@ -192,7 +203,7 @@ function valuesOf(args, letter, long) {
 function filled(name, args) {
   if (name === 'curl') {
     const to = valuesOf(args, 'o', '--output');
-    if (args.some((a) => /^(-[fsSLkgivIjNRJ#0-9]*O|--remote-name)/.test(a))) to.push(...args.map((a) => a.split(/[?#]/)[0]).filter((a) => /[^/]\/[^/]+$/.test(a)).map((a) => path.posix.basename(a)));
+    if (args.some((a) => /^(-[fsSLkgivIjNRJ#0-9]*O|--remote-name)/.test(a))) add(to, args.map((a) => a.split(/[?#]/)[0]).filter((a) => /[^/]\/[^/]+$/.test(a)).map((a) => path.posix.basename(a)));
     const dir = valuesOf(args, '(?!)', '--output-dir').at(-1);
     return dir ? to.filter(Boolean).map((f) => path.isAbsolute(f) ? f : path.join(dir, f)) : to;
   }
@@ -207,22 +218,25 @@ function filled(name, args) {
 /** The words one command writes to, when its name and options say so. */
 function writtenBy({ name, args, redirects }) {
   const to = redirects.filter((r) => r.target && r.op.includes('>') && !(r.op === '>&' && /^(\d+-?|-)$/.test(r.target.text))).map((r) => r.target.text);
-  if (ALL_ARGS.test(name)) to.push(...plain(args));
+  if (ALL_ARGS.test(name)) add(to, plain(args));
   if (LAST_ARG.test(name) || name === 'mv') {
     const t = name === 'rsync' ? -1 : args.indexOf('-t');
     const long = args.find((a) => a.startsWith('--target-directory='));
-    to.push(t >= 0 ? args[t + 1] : long ? long.slice(long.indexOf('=') + 1) : plain(args).at(-1));
+    const into = t >= 0 ? args[t + 1] : long ? long.slice(long.indexOf('=') + 1) : plain(args).at(-1);
+    to.push(into);
+    // Copied into a folder, a source keeps its name: `cp -r ../x/.claude .` writes ./.claude.
+    if (into) for (const from of plain(args)) if (from !== into && !/[*?[\]{}$`]/.test(from) && !(name === 'rsync' && from.endsWith('/'))) to.push(path.join(into, path.basename(from)));
   }
-  to.push(...filled(name, args));
-  if (name === 'dd') to.push(...args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3)));
-  if (/^(sed|perl|ruby)$/.test(name) && args.some((a) => IN_PLACE.test(a))) to.push(...plain(args));
+  add(to, filled(name, args));
+  if (name === 'dd') add(to, args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3)));
+  if (/^(sed|perl|ruby)$/.test(name) && args.some((a) => IN_PLACE.test(a))) add(to, plain(args));
   if (name === 'git') {
     const [verb, ...rest] = args.slice(Math.max(gitVerbAt(args), 0));
     const unstage = verb === 'restore' && rest.some((a) => /^(-S|--staged)$/.test(a)) && !rest.some((a) => /^(-W|--worktree)$/.test(a));
     // The word after these names a branch or is a message, not a file.
     const label = { checkout: /^(-b|-B|--orphan)$/, stash: /^(-m|--message)$/ }[verb];
     const files = rest.filter((a, k) => !label?.test(rest[k - 1] ?? ''));
-    if (/^(checkout|restore|stash|mv|rm)$/.test(verb) && !unstage && !(verb === 'stash' && /^(list|show)$/.test(rest[0]))) to.push(...plain(files));
+    if (/^(checkout|restore|stash|mv|rm)$/.test(verb) && !unstage && !(verb === 'stash' && /^(list|show)$/.test(rest[0]))) add(to, plain(files));
   }
   return to.filter(Boolean);
 }
@@ -234,9 +248,10 @@ function maybeWritten(commands, i) {
   const runs = INTERPRETER.test(name);
   const code = runs && args.some((a) => CODE_FLAG.test(a));
   const words = code ? pathWords(args.join(' ')) : [];
-  if (piped && (FED_BY_XARGS.test(name) || (runs && !code && !plain(args).length))) {
+  // A shell fed by a pipe runs the text it is fed, like an interpreter.
+  if (piped && (FED_BY_XARGS.test(name) || ((runs || SHELL.test(name)) && !code && !plain(args).length))) {
     let k = i;
-    do { k -= 1; if (k >= 0) words.push(...pathWords([...commands[k].args, ...commands[k].heredocs].join(' '))); } while (k >= 0 && commands[k].piped);
+    do { k -= 1; if (k >= 0) add(words, pathWords([...commands[k].args, ...commands[k].heredocs].join(' ').replace(/\\[nrt]/g, ' '))); } while (k >= 0 && commands[k].piped);
   }
   return words;
 }
@@ -276,15 +291,16 @@ function parsedHit(commands, cwd, project, globs, open) {
     let stands = [...dirs];
     if (c.name === 'git') for (let k = 0; k < gitVerbAt(c.args); k += 1) if (c.args[k] === '-C') stands = stands.map((d) => path.resolve(d, open(c.args[k + 1])));
     const wild = ALL_ARGS.test(c.name) || LAST_ARG.test(c.name);
-    for (const w of writtenBy(c).map(open)) {
-      if (/^\.\/?$/.test(w)) continue; // the whole folder it stands in: see NOT SEEN
+    for (const typed of writtenBy(c)) {
       for (const d of stands) {
+        const w = expand(typed, project, d); // $PWD is the folder the command stands in
+        if (/^\.\/?$/.test(w)) break; // the whole folder it stands in: see NOT SEEN
         const abs = path.resolve(d, w);
         if (reaches(abs, c.name)) return w;
         if (wild && /[*?]/.test(w) && (wildcardReaches(abs, project, globs) || onDisk(abs).some((e) => holdsGuards(followed(e), real)))) return w;
       }
     }
-    for (const w of maybeWritten(commands, i).map(open)) if (stands.some((d) => named(w, d, project, globs))) return w;
+    for (const w of maybeWritten(commands, i)) if (stands.some((d) => named(expand(w, project, d), d, project, globs))) return open(w);
   }
   return null;
 }
@@ -334,6 +350,8 @@ function mayMatter(dir, project, globs) {
   });
 }
 
+const READ_LIMIT = 4_000_000;
+
 /** The first protected path the raw text names beside something that writes, or null. */
 function rawHit(cmd, cwd, project, globs) {
   if (!writes(quiet(cmd))) return null;
@@ -345,8 +363,16 @@ function rawHit(cmd, cwd, project, globs) {
   // and backslash removed too.
   const words = new Set([...pathWords(acted), ...pathWords(acted.replace(/["'\\]/g, ''))]);
   const moves = MOVES.test(cmd) || optionAfter(cmd, SED_IN_PLACE);
+  const from = (w) => (path.isAbsolute(w) ? [cwd] : w.includes('..') ? dirs : near);
+  // Every word is read from every folder it may stand in. Past this much text the reading outlasts the
+  // time a hook is given, and a hook that does not answer lets the call through: refuse unread.
+  const length = (list) => list.reduce((n, d) => n + d.length, 0);
+  const size = new Map([[dirs, length(dirs)], [near, length(near)]]);
+  let load = 0;
+  for (const w of words) { const list = from(w); load += (size.get(list) ?? cwd.length) + list.length * w.length; }
+  if (load > READ_LIMIT) return `a command naming ${dirs.length} folders and ${words.size} words, more than this guard reads; one of them may be a file that`;
   for (const w of words) {
-    for (const d of path.isAbsolute(w) ? [cwd] : w.includes('..') ? dirs : near) {
+    for (const d of from(w)) {
       if (named(w, d, project, globs)) return w;
       if (moves && /[*?[]/.test(w) && wildcardReaches(path.resolve(d, w), project, globs)) return w;
     }
@@ -378,10 +404,16 @@ runGuard(import.meta.url, () => {
   if (!input) return;
   if (typeof input.cwd !== 'string') delete input.cwd; // a crash here would let the call through
   const cfg = config(input, { rulebookPhrase: '', protectedPaths: DEFAULT_PROTECTED });
-  const hit = target(input, projectDir(input), cfg.protectedPaths);
+  // The session's own record is where every guard reads what the person typed: a line an agent adds to
+  // it reads as typed. So it is protected for this call, under both of the names a path in it can take.
+  const project = projectDir(input);
+  const real = (f) => { try { return fs.realpathSync(f); } catch { return f; } };
+  const record = [input.transcript_path, input.agent_transcript_path, input.agent_id ? helperTranscriptPath(input) : null].filter((f) => typeof f === 'string' && f)
+    .flatMap((f) => [f, real(f)]).flatMap((f) => { const abs = path.resolve(f); return [abs, relToProject(abs, project)]; });
+  const hit = target(input, project, [...cfg.protectedPaths, ...record]);
   if (!hit) return;
   const phrase = process.env.GUARDRAILS_RULEBOOK_PHRASE || cfg.rulebookPhrase;
-  const transcript = input.transcript_path ? readText(input.transcript_path) : null;
+  const transcript = typeof input.transcript_path === 'string' && input.transcript_path ? readText(input.transcript_path) : null;
   if (phrase && transcript && typedPhrase(transcript, phrase)) return;
   const reason = phrase
     ? `Refused: ${hit} governs how agents behave, and changing it needs "${phrase}" typed by a person as a message of its own in this session. Describe the change in your reply and stop.`

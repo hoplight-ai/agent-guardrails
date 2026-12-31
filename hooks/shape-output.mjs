@@ -18,7 +18,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { readInput, readText, config, stateDir, runGuard } from './lib/io.mjs';
+import { readInput, readText, config, stateDir, answer, runGuard } from './lib/io.mjs';
 
 const ERROR = /\b(\w*errors?|fail(s|ed|ing|ures?)?|fatal|\w*exceptions?|traceback|panic|denied|not found|segmentation fault)\b|\bERR!/i;
 // The harness cuts a result longer than this, which would hide the lines kept here.
@@ -59,5 +59,5 @@ runGuard(import.meta.url, () => {
   if (!file) return;
   const stdout = `${s.kept.join('\n')}\n[shaped: kept 40 head, 60 tail and ${s.errors} of ${s.found} error lines between them, of ${s.lines.length} lines; full output: ${file}]`;
   if (whole && stdout.length > CUT_AT) return;
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: { ...rest, stdout } } }));
+  answer(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: { ...rest, stdout } } }));
 });

@@ -81,4 +81,12 @@ const big = 'cd a && '.repeat(12500);
 const began = Date.now();
 turn([...edited, ...bash(big)], `Fixed. ${'“'.repeat(100000)}`);
 t.ok('a 100 KB command and reply are read quickly', Date.now() - began < 1500);
+
+// Bold or italics around the claim word do not change what the reply says.
+const marked = (reply) => stop([user('fix the total'), use('Edit', { file_path: 'a.js' }, 'e1'), result('ok', 'e1'), asst(reply)]);
+for (const reply of ['The total is now **fixed**.', 'It is _fixed_ and *live*.', '__Done.__', 'The page is now ***live***.']) t.ok(`a claim in bold or italics is still a claim: ${reply}`, blocked(run('reply-proof', marked(reply))));
+t.ok('saying in italics that it was not run is still honest', passed(run('reply-proof', marked('_I have not run the tests._ Fixed.'))));
+for (const reply of ['I renamed is_done to done_flag.', 'The value 2*3 is now computed once.', 'It is **not** fixed yet.', 'I changed the label to **Fixed** as asked.', 'It is *fixed* if the test passes.']) {
+  t.ok(`markup that makes no claim still passes: ${reply}`, passed(run('reply-proof', marked(reply))));
+}
 t.done();

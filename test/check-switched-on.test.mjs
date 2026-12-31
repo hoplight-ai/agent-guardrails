@@ -84,4 +84,22 @@ const example = fs.readFileSync(new URL('../examples/settings.json', import.meta
 const shipped = fs.readdirSync(new URL('../hooks/', import.meta.url)).filter((f) => f.endsWith('.mjs'));
 const unwired = shipped.filter((f) => !example.includes(`/hooks/${f}`));
 t.ok('every shipped guard is wired in the example settings', unwired.length === 0, `not wired: ${unwired.join(', ')}`);
+
+// A guard under a key that is no hook event never runs, so it is not switched on.
+for (const key of ['_disabled_PreToolUse', 'PreToolUses', 'pretooluse', 'PreToolUse.off']) {
+  const P2 = path.join(TMP, `proj-${key.replace(/\W/g, '')}`);
+  fs.mkdirSync(path.join(P2, '.claude', 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(P2, '.claude', 'hooks', 'parked.mjs'), '// built\n');
+  fs.writeFileSync(path.join(P2, '.claude', 'settings.json'), JSON.stringify({ hooks: { [key]: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node .claude/hooks/parked.mjs' }] }] } }));
+  const said = run('check-switched-on', { session_id: 'x' }, { CLAUDE_PROJECT_DIR: P2, GUARDRAILS_HOME: H, ...withConfig({ checkDirs: [path.join(P2, '.claude', 'hooks')] }) }).stdout;
+  t.ok(`a guard wired under ${key} is named as off`, /parked\.mjs/.test(said));
+}
+{
+  const P3 = path.join(TMP, 'proj-events');
+  fs.mkdirSync(path.join(P3, '.claude', 'hooks'), { recursive: true });
+  const events = ['PostToolUseFailure', 'SubagentStart', 'SessionEnd', 'PreCompact'];
+  for (const e of events) fs.writeFileSync(path.join(P3, '.claude', 'hooks', `${e}.mjs`), '// built\n');
+  fs.writeFileSync(path.join(P3, '.claude', 'settings.json'), JSON.stringify({ hooks: Object.fromEntries(events.map((e) => [e, [{ hooks: [{ type: 'command', command: `node .claude/hooks/${e}.mjs` }] }]])) }));
+  t.ok('a guard wired under a real event other than the common ones counts as on', run('check-switched-on', { session_id: 'x' }, { CLAUDE_PROJECT_DIR: P3, GUARDRAILS_HOME: H, ...withConfig({ checkDirs: [path.join(P3, '.claude', 'hooks')] }) }).stdout === '');
+}
 t.done();

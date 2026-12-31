@@ -73,4 +73,13 @@ const LISTS = [
 for (const [name, list, model, refuse] of LISTS) t.ok(`costlyModels as ${name}`, (refuse ? denied : passed)(run('agent-model', call({ model }), withList(list))));
 t.ok('allowUnnamed as a string is one name, not any part of it', denied(type('review', { ...env, ...withConfig({ allowUnnamed: 'code-reviewer' }) })));
 t.ok('a type in allowUnnamed starts with no model', passed(type('ghost', { ...env, ...withConfig({ allowUnnamed: ['ghost'] }) })));
+
+// `inherit` named on the call is the parent's model, whatever the definition pins; a model that is blank or not text names none.
+for (const model of ['inherit', 'Inherit', ' inherit ']) {
+  t.ok(`inherit named on the call is refused: ${JSON.stringify(model)}`, denied(run('agent-model', call({ model }), env)));
+  t.ok(`inherit named on the call is refused over a cheap definition: ${JSON.stringify(model)}`, denied(run('agent-model', call({ model, subagent_type: 'reader' }), env)));
+}
+t.ok('inherit named on the call passes once the phrase is typed', passed(run('agent-model', call({ model: 'inherit' }, ok), env)));
+for (const model of [' ', '\t', 7, true, {}, []]) t.ok(`a model that names nothing is read as no model: ${JSON.stringify(model)}`, denied(run('agent-model', call({ model }), env)));
+t.ok('a model that names nothing falls back to a cheap definition', passed(run('agent-model', call({ model: ' ', subagent_type: 'reader' }), env)));
 t.done();

@@ -42,7 +42,7 @@ export function run(cmd, depth = 0) {
     const shell = depth < 5 ? c.words.findIndex((w) => SHELL.test(w.text)) : -1;
     lines.push(c.words.map((w, i) => {
       if (shell >= 0 && i > shell && /\s/.test(w.text)) {
-        if (/(^|\/)(ssh|eval)$/.test(c.words[shell].text) || /^-[a-z]*c$/.test(c.words[i - 1].text)) return `\n${run(w.text, depth + 1)}\n`;
+        if (/(^|\/)(ssh|eval)$/.test(c.words[shell].text) || /^-[a-z]*c[a-z]*$/.test(c.words[i - 1].text)) return `\n${run(w.text, depth + 1)}\n`;
       }
       if (w.subs.length) return '$()'; // what it runs is a command of its own in this list
       // A quoted word is text, unless it is the program, a path, a number or a variable.

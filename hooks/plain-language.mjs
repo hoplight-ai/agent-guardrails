@@ -37,7 +37,8 @@ const FORMS = { repository: 'repositories', merge: 'merged|merging', rebase: 're
 // What a sentence may hold and still be plain: code spans, link targets, web addresses, product names.
 const NOT_READ = [/``[^\n]*?``|`[^`]*`/g, /\]\([^()\s]*\)/g, /https?:\/\/[^\s\u2014]+/g,
   /(?<![\w.-])[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|dev|app|co)\/[^\s\u2014]*/g, /\b(?:Node|Next|Vue|Nuxt|React|Express|Three|D3|Chart)\.js\b/g];
-const PATH = new RegExp('(?<![A-Za-z0-9./~@-]|__)(' + [
+// A path does not start inside a longer word. An underscore that opens the word (_src/export_) is italics.
+const PATH = new RegExp('(?<![A-Za-z0-9./~@-]|[A-Za-z0-9._/~@-]_)(' + [
   String.raw`(?:~|\.{1,2})/[\w./-]*\w/?`, String.raw`/[\w.-]+/[\w./-]*\w/?`, String.raw`(?:src|lib|hooks|node_modules|scripts)/[\w./-]*\w/?`,
   String.raw`(?:[\w.-]+/){2,}(?!\w)`, String.raw`(?:[\w.-]+/)*[\w.-]*\w\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|json|md|sh|yml|yaml|toml|sql|s?css|html)`, String.raw`\.(?:env|gitignore)`,
 ].join('|') + String.raw`)(?![A-Za-z0-9/-]|\.\w)`, 'g');
