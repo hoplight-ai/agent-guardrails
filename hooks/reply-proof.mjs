@@ -9,10 +9,9 @@
 //                     that looked nothing up.
 //
 // WHY: a review of 286 exchanges in the workspace this came from found about 145 where the person
-// gave a clear direction and the agent did not carry it out. The two commonest shapes were "done"
-// reported before anything showed it, and a reply opening "You're right" with nothing checked: 407
-// such openings against about 5 real pushbacks. A helper's close already refused an unproven "done";
-// the main session's own reply had no such check.
+// gave a clear direction and the agent did not carry it out or cut a corner. A separate count of
+// earlier replies found 407 opening "You're right" against about 5 real pushbacks. A helper's close
+// already refused an unproven "done"; the main session's own reply had no such check.
 //
 // MEASURED: the check this is generalised from was replayed over 150 past sessions (763 turns)
 // before it was switched on. done-unproven fired on 3.3% of turns and agreed-unchecked on none in

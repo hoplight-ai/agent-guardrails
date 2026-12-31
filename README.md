@@ -31,9 +31,10 @@ saved notes, standing instructions. Agents read them, agreed with them, and kept
 
 - An earlier count of the saved notes found 187, of which 124 ordered future agents to do or not do
   something, and **none** named anything that made the order true.
-- A review of 286 exchanges in early December found about 145 where I gave a clear
-  direction and the agent did not carry it out: "done" reported before anything showed it, and 407
-  replies opening "You're right" against about 5 real pushbacks.
+- A review of 286 exchanges on December 5 found about 145 where I gave a clear direction and the
+  agent did not carry it out or cut a corner.
+- A separate count, of replies before July 20, found 407 opening "You're right" against about 5
+  real pushbacks.
 - Two checks had been built and left switched off for 73 days while I raised the exact
   failures they catch 35 times.
 
